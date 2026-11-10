@@ -789,14 +789,14 @@ std::optional<setup_custom_board_output_type> custom_board_getMetaLowSideOutputs
 std::optional<setup_custom_board_outputs_type> custom_board_getMetaOutputs;
 std::optional<setup_custom_board_output_type> custom_board_getMetaDcOutputsCount;
 
-PUBLIC_API_WEAK int getBoardMetaOutputsCount() {
+int getBoardMetaOutputsCount() {
 	if (custom_board_getMetaOutputsCount.has_value()) {
 		return custom_board_getMetaOutputsCount.value()();
 	}
 	return 0;
 }
 
-PUBLIC_API_WEAK int getBoardMetaLowSideOutputsCount() {
+int getBoardMetaLowSideOutputsCount() {
 	if (custom_board_getMetaLowSideOutputsCount.has_value()) {
 		return custom_board_getMetaLowSideOutputsCount.value()();
 	}
@@ -804,14 +804,14 @@ PUBLIC_API_WEAK int getBoardMetaLowSideOutputsCount() {
 	return getBoardMetaOutputsCount();
 }
 
-PUBLIC_API_WEAK Gpio* getBoardMetaOutputs() {
+Gpio* getBoardMetaOutputs() {
 	if (custom_board_getMetaOutputs.has_value()) {
 		return custom_board_getMetaOutputs.value()();
 	}
 	return nullptr;
 }
 
-PUBLIC_API_WEAK int getBoardMetaDcOutputsCount() {
+int getBoardMetaDcOutputsCount() {
 	if (custom_board_getMetaDcOutputsCount.has_value()) {
 		return custom_board_getMetaDcOutputsCount.value()();
 	}

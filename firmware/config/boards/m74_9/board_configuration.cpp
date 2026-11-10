@@ -809,11 +809,11 @@ static Gpio OUTPUTS[] = {
 //	Gpio::L9779_OUT_13, // Fuel pump relay
 };
 
-int getBoardMetaOutputsCount() {
+static int boardGetMetaOutputsCount() {
     return efi::size(OUTPUTS);
 }
 
-int getBoardMetaDcOutputsCount() {
+static int boardGetMetaDcOutputsCount() {
     return 1;
 }
 
@@ -860,6 +860,8 @@ void setup_custom_board_overrides() {
 	custom_board_InitHardware = m74_9_boardInitHardware;
 	custom_board_DefaultConfiguration = m74_9_boardDefaultConfiguration;
 	custom_board_ConfigOverrides = m74_9_boardConfigOverrides;
+	custom_board_getMetaOutputsCount = boardGetMetaOutputsCount;
+	custom_board_getMetaDcOutputsCount = boardGetMetaDcOutputsCount;
 #if EFI_CAN_SUPPORT
 	// Vehicle CAN: speed receive + dash transmit. The transmitter runs on the
 	// shared 5 ms CAN worker (updateDash), the speed sensor is re-evaluated on
