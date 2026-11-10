@@ -22,3 +22,8 @@
 // 600..6200 step 200 + 6250). Load axes stay 16 rows (MAP kPa).
 #define VE_RPM_COUNT 30
 #define IGN_RPM_COUNT 30
+
+// Cranking/idle enrichment table sizes (m74_9 custom: finer than stock)
+#define CRANKING_CYCLE_CLT_SIZE 6
+#define CRANKING_ENRICH_COUNT 14
+#define CLT_IDLE_TABLE_RPM_SIZE 16

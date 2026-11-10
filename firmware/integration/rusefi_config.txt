@@ -174,7 +174,7 @@ struct_no_prefix engine_configuration_s
 #define CRANKING_CLT_IDLE_CURVE_SIZE 8
 #define CLT_CRANKING_CURVE_SIZE 8
 #define CLT_CRANKING_TAPER_CURVE_SIZE 6
-#define CRANKING_CYCLE_CLT_SIZE 6
+#define CRANKING_CYCLE_CLT_SIZE 4
 ! Ethanol axis size for the opt-in 2D cranking flex-fuel enrichment table (crankingFuelFlexTable).
 ! Deliberately small (4 rows) to keep RAM usage low - cranking enrichment does not need fine ethanol resolution.
 #define CRANKING_FLEX_SIZE 4
@@ -2074,7 +2074,7 @@ float[TMF_RATIO_SIZE x TMF_SIZE] tmfTable;;"", 1, 0, 0, 255, 2
         float[TMF_RATIO_SIZE] tmfRatioBins;;"", 1, 0, 0, 65000, 1
         float[TMF_SIZE] tmfOpeningBins;;"", 1, 0, 0, 65000, 1
 
-#define CRANKING_ENRICH_COUNT 14
+#define CRANKING_ENRICH_COUNT 6
 #define CRANKING_ENRICH_CLT_COUNT 6
 
 	float[CRANKING_ENRICH_CLT_COUNT x CRANKING_ENRICH_COUNT] postCrankingFactor;;"mult", 1, 0, 1, 3, 2
@@ -2176,7 +2176,7 @@ float[IAT_CURVE_SIZE] iatFuelCorr;;"ratio", 1, 0, 0, 5, 2
 
 
 #define CLT_IDLE_TABLE_CLT_SIZE 8
-#define CLT_IDLE_TABLE_RPM_SIZE 16
+#define CLT_IDLE_TABLE_RPM_SIZE 2
 float[CLT_IDLE_TABLE_CLT_SIZE] cltIdleCorrBins;CLT-based idle position for simple manual idle controller;{bitStringValue(unitsLabels, useMetricOnInterface)}, {useMetricOnInterface ? 1 : 1.8}, {useMetricOnInterface ? 0 : 17.77777}, {useMetricOnInterface ? -100 : -148}, {useMetricOnInterface ? @@CLT_UPPER_LIMIT@@ : @@CLT_UPPER_LIMIT@@ * 1.8 + 32}, 2
 float[CLT_IDLE_TABLE_RPM_SIZE x CLT_IDLE_TABLE_CLT_SIZE] cltIdleCorrTable;    CLT-based idle position for simple manual idle controller;"%", 1, 0, 0, 100, 2
 uint8_t[CLT_IDLE_TABLE_RPM_SIZE] autoscale rpmIdleCorrBins;;"Target RPM", @@RPM_AS_BYTE_SCALE@@, 0, 0, @@RPM_AS_BYTE_LIMIT@@, 0
