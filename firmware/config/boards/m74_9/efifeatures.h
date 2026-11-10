@@ -18,38 +18,6 @@
  * stm32f4ems include - that header defaults the flag to FALSE. */
 #define EFI_USE_OPENBLT TRUE
 
-/* The .fast_text -> SRAM copy is DISABLED (2026-11-04): the hot path runs
- * from the zero-wait ZW flash window via the .m749_fast_text linker section
- * instead. ZW and SRAM are both 0-WS, so this is speed-neutral; the trade-off
- * is that ZW flash fetch stalls during any MFS write/erase (no RWW on AT32),
- * which m74_9 already avoids by deferring storage writes to engine-off. */
-#define EFI_TRIGGER_IN_RAM FALSE
-
-/* Runtime trigger-config re-read in the handoff (checkIfTriggerConfigChanged
- * on the sync tooth -> schedule rebuild + periodicFastCallback) is compiled
- * out: on m74_9 a configuration burn can only happen while the engine is
- * stopped (custom_board_allowTsBurn gates on isStopped), the trigger geometry
- * is re-read synchronously at burn time via onConfigurationChangeTriggerCallback
- * -> updateTriggerConfiguration (which also invalidates the fuel schedule),
- * and the ignition schedule is rebuilt after engine stop / at the first
- * running tooth. The trigger handoff therefore never touches the
- * configuration at runtime. See main_trigger_callback.cpp (the shared default
- * is TRUE - other boards keep the old behavior). */
-#define EFI_TRIGGER_CONFIG_RUNTIME_RELOAD FALSE
-
-/* Per-tooth tooth-timing plausibility check (isToothExpectedNow in
- * trigger_central.cpp, C9007/C9008) is compiled out: the check estimates the
- * current engine phase from the last tooth and rejects teeth deviating >10 deg
- * from the expected next phase, on EVERY decoded tooth (~5 us of the
- * trgPreDecode budget). m74_9 runs the same class of handoff-trim work as
- * EFI_TRIGGER_CONFIG_RUNTIME_RELOAD above; the decoder
- * already validates gaps and teeth harder than a 10 deg phase check
- * (gap-ratio windows + custom_board_syncAcceptToothLoss / syncEarlyGapWhileCranking
- * + the tooth-loss tolerance), and the L9779 VRS time filter shifts the decode
- * edge, which the check does not model. Shared default is TRUE in
- * trigger_central.cpp - other boards keep the check. */
-#define EFI_TRIGGER_CHECK_TOOTH_TIMING FALSE
-
 /* Console log buffer (double-buffered, 2x this, static). The stm32f4ems
  * default of 6500 truncates the 'pins' output mid-line: the pin report +
  * L9779 SPI frame history exceed it and LogBuffer::writeInternal writes

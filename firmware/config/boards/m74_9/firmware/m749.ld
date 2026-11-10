@@ -45,10 +45,10 @@
  * cannot run with a smaller ZW config: its RAM map spans 0x20000000-
  * 0x2005FFFF, which already requires the 384 KiB SRAM option.
  *
- * The .fast_text section (trigger decode + event scheduling, see
- * efifeatures.h EFI_TRIGGER_IN_RAM) is copied to zero-wait SRAM at boot by
- * board.c __early_init, mirroring AT32F435ZMxx.ld. It stays on top of the
- * ZW placement: explicitly marked functions keep the proven RAM path while
+ * The .fast_text section (trigger decode + event scheduling) is copied to
+ * zero-wait SRAM at boot by board.c __early_init, mirroring AT32F435ZMxx.ld.
+ * It stays on top of the ZW placement: explicitly marked functions keep the
+ * proven RAM path while
  * the ZW window covers the rest of the hot set.
  */
 MEMORY
