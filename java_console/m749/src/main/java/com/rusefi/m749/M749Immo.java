@@ -4,9 +4,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.function.Consumer;
 
 import static com.rusefi.m749.M749Identification.bytes;
@@ -16,7 +16,8 @@ final class M749Immo {
     private final byte[] key;
     private final byte[] reference;
     private static final byte[] ACK = bytes(0x11, 0x91, 0, 0, 0, 0, 0x8F, 0x6C);
-    private static final String BACKUP_HASH = "ac052cd5cacf0385b4c2de794f6b1ad476e3f9f1badab5b8c54619854e428b39";
+    // Reference constant of the paired I865 application (firmware data, not per-ECU).
+    private static final byte[] I865_REFERENCE = bytes(0x30, 0xE6, 0x41, 0x3D, 0xDC, 0x3D, 0x74, 0x19);
 
     M749Immo(byte[] key, byte[] reference) {
         if (key.length != 16 || reference.length != 8) {
@@ -28,22 +29,18 @@ final class M749Immo {
 
     static M749Immo load(Path backup) throws IOException {
         if (Files.size(backup) != 0x3F0000) {
-            throw new IOException("IMMO requires the validated I865 full backup (0x3F0000 bytes)");
+            throw new IOException("IMMO requires a complete 4032 KiB paired full-flash backup (0x3F0000 bytes)");
         }
         byte[] data = Files.readAllBytes(backup);
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
-            StringBuilder hex = new StringBuilder();
-            for (byte value : digest) {
-                hex.append(String.format("%02x", value & 255));
+            byte[] key = Arrays.copyOfRange(data, 0x274000, 0x274010);
+            byte[] reference = Arrays.copyOfRange(data, 0x4C2B4, 0x4C2BC);
+            // The reference is a firmware constant of the paired I865 application;
+            // the key is per-ECU, so the backup cannot be pinned to a single hash.
+            if (!Arrays.equals(reference, I865_REFERENCE)) {
+                throw new IOException("IMMO backup reference does not match the paired I865 application");
             }
-            if (!BACKUP_HASH.equals(hex.toString())) {
-                throw new IOException("IMMO backup does not match the validated paired I865 image");
-            }
-            return new M749Immo(Arrays.copyOfRange(data, 0x274000, 0x274010),
-                    Arrays.copyOfRange(data, 0x4C2B4, 0x4C2BC));
-        } catch (NoSuchAlgorithmException e) {
-            throw new AssertionError(e);
+            return new M749Immo(key, reference);
         } finally {
             Arrays.fill(data, (byte) 0);
         }
@@ -95,12 +92,14 @@ final class M749Immo {
         int state = 0;
         byte[] expectedProof = null;
         ChaCha stream = null;
+        boolean peerNoted = false;
         while (clock.now() < deadline) {
             if (Thread.currentThread().isInterrupted()) {
                 throw new InterruptedException();
             }
             if (state == 2 && clock.now() >= permissionAt) {
                 transport.sendCan(0x714, stream.crypt(bytes(0x99, 0x11, 0, 0, 0, 0, 0x3C, 0x0F)));
+                out.accept("IMMO programming permission sent; waiting for acknowledgement");
                 state = 3;
             }
             RawCanTransport.Frame frame = transport.receiveCan();
@@ -108,14 +107,30 @@ final class M749Immo {
                 clock.pause(1);
                 continue;
             }
-            if (frame.id == 0x714) {
-                throw new IOException("Existing IMMO peer traffic on 714; no competing authentication attempted");
+            // Ignore 0x714 (the car's own immobilizer answering the startup
+            // challenge) and any other non-0x713 frame: we answer 0x713
+            // immediately so we win the race against the slower BCM.
+            if (frame.id == 0x714 && !peerNoted) {
+                out.accept("Competing IMMO peer on 0x714; racing the ECU startup challenge");
+                peerNoted = true;
             }
             if (frame.id != 0x713) {
                 continue;
             }
             if (frame.data.length != 8) {
                 throw new IOException("Invalid IMMO frame length");
+            }
+            if (state == 3) {
+                out.accept("IMMO acknowledgement candidate: " + HexFormat.of().formatHex(frame.data));
+                if (MessageDigest.isEqual(ACK, stream.crypt(frame.data))) {
+                    clock.pause(100); // Original application status propagation, validated on the bench.
+                    out.accept("IMMO programming permission acknowledged; entering the OEM loader");
+                    return;
+                }
+                // In-car the ECU re-issues the startup challenge when the
+                // permission phase is disrupted by the BCM; restart on it.
+                out.accept("IMMO acknowledgement mismatch; treating 0x713 as a fresh challenge and restarting");
+                state = 0;
             }
             if (state == 0) {
                 byte[] nonce = new byte[8];
@@ -134,13 +149,6 @@ final class M749Immo {
                 out.accept("IMMO ECU proof verified");
                 permissionAt = clock.now() + 180;
                 state = 2;
-            } else if (state == 3) {
-                if (!MessageDigest.isEqual(ACK, stream.crypt(frame.data))) {
-                    throw new IOException("IMMO programming permission acknowledgement mismatch");
-                }
-                clock.pause(100); // Original application status propagation, validated on the bench.
-                out.accept("IMMO programming permission acknowledged; entering the OEM loader");
-                return;
             } else {
                 throw new IOException("Unexpected IMMO frame before permission request");
             }

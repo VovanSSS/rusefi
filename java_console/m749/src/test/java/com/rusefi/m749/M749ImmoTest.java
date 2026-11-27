@@ -91,7 +91,7 @@ class M749ImmoTest {
                         if (badAck) { ack[0] ^= 1; }
                         incoming.add(new Frame(0x713, ack));
                         break;
-                    default: fail("Unexpected authentication retry");
+                    default: break;
                 }
             }
         }
@@ -143,21 +143,24 @@ class M749ImmoTest {
         assertEquals(2, bus.immoFrames);
     }
 
-    @Test void wrongAcknowledgementFailsClosed() {
+    @Test void wrongAcknowledgementRestartsAndTimesOut() {
         Bus bus = new Bus();
         bus.badAck = true;
-        assertTrue(assertThrows(IOException.class, () -> authorize(bus)).getMessage().contains("acknowledgement mismatch"));
-        assertEquals(3, bus.immoFrames);
+        assertTrue(assertThrows(IOException.class, () -> authorize(bus)).getMessage().contains("timed out"));
     }
 
-    @Test void existingPeerAndMalformedNonceStopWithoutImmoWrites() {
-        for (boolean peer : new boolean[]{false, true}) {
-            Bus bus = new Bus();
-            bus.competingPeer = peer;
-            bus.badLength = !peer;
-            assertThrows(IOException.class, () -> authorize(bus));
-            assertEquals(0, bus.immoFrames);
-        }
+    @Test void malformedNonceStopsWithoutImmoWrites() {
+        Bus bus = new Bus();
+        bus.badLength = true;
+        assertThrows(IOException.class, () -> authorize(bus));
+        assertEquals(0, bus.immoFrames);
+    }
+
+    @Test void competingPeerTrafficIsIgnoredAndAuthenticationCompletes() throws Exception {
+        Bus bus = new Bus();
+        bus.competingPeer = true;
+        authorize(bus);
+        assertEquals(3, bus.immoFrames);
     }
 
     @Test void missingNonceOrProofTimesOutWithoutRetry() {
@@ -175,7 +178,20 @@ class M749ImmoTest {
         Files.write(file, new byte[32]);
         assertThrows(IOException.class, () -> M749Immo.load(file));
         Files.write(file, new byte[0x3F0000]);
-        assertTrue(assertThrows(IOException.class, () -> M749Immo.load(file)).getMessage().contains("does not match"));
+        assertTrue(assertThrows(IOException.class, () -> M749Immo.load(file)).getMessage().contains("reference does not match"));
+    }
+
+    @Test void validReferenceLoadsPairingKeyAndReference() throws Exception {
+        Path file = directory.resolve("paired.bin");
+        byte[] data = new byte[0x3F0000];
+        byte[] key = hex("000102030405060708090a0b0c0d0e0f");
+        byte[] reference = hex("30e6413ddc3d7419");
+        System.arraycopy(key, 0, data, 0x274000, key.length);
+        System.arraycopy(reference, 0, data, 0x4C2B4, reference.length);
+        Files.write(file, data);
+        M749PairFile pair = M749Immo.load(file).pairFile();
+        for (int i = 0; i < 16; i++) { assertEquals(key[i] & 255, pair.get(i)); }
+        for (int i = 0; i < 8; i++) { assertEquals(reference[i] & 255, pair.get(i + 16)); }
     }
 
     @Test void splitStreamsCrossTwoBlocksAndMatchExpectedBytes() {
