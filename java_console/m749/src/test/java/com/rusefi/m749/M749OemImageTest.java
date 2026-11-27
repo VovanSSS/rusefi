@@ -22,7 +22,7 @@ class M749OemImageTest {
         if (FIXTURES.containsKey(profile)) return FIXTURES.get(profile).clone();
         byte[] data = new byte[M749RamHelper.SIZE];
         Arrays.fill(data, (byte) 0xA5);
-        word(data, 0x1000, profile == M749TargetProfile.I812 ? 0 : 0x20020000);
+        word(data, 0x1000, (profile == M749TargetProfile.I812 || profile == M749TargetProfile.I872) ? 0 : 0x20020000);
         word(data, 0x1004, 0x08080001);
         int split = profile.calibrationStart - 0x08000000;
         int software = crc(data, 0x1000, split, -1);

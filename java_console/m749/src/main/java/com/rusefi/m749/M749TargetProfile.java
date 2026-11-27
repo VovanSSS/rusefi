@@ -11,7 +11,11 @@ enum M749TargetProfile {
     I812(0x4F256CD9, 0x08069000,
             new int[]{0x08201DE8, 0x08201D40, 0x08204CC4},
             new String[]{"2de9f04184b004460d4617461e46", "70b506460d46144601f0eafd0128",
-                    "08b50a4b1b68fff7e7ff012807d0"});
+                    "08b50a4b1b68fff7e7ff012807d0"}),
+    I872(0xE3186D26, 0x08060000,
+            new int[]{0x08201E2C, 0x08201D84, 0x08204B7C},
+            new String[]{"2de9f04184b004460d4617461e4601f0", "70b506460d46144601f024fd012801d0",
+                    "08b50a4b1b68fff7e7ff012807d0fff7"});
 
     final int bootCrc, calibrationStart;
     final int[] addresses;
@@ -46,6 +50,6 @@ enum M749TargetProfile {
             }
             return profile;
         }
-        throw new IOException("Unsupported resident loader: I812/I865 compatibility check failed");
+        throw new IOException("Unsupported resident loader: I812/I865/I872 compatibility check failed");
     }
 }
