@@ -49,6 +49,9 @@ public final class M749Cli {
     static int execute(String[] args, M749Monitor.Backend backend, UploadAction uploader,
                        ReadAction reader, Consumer<String> out) throws IOException, InterruptedException {
         List<String> arguments = java.util.Arrays.asList(args);
+        if (arguments.stream().anyMatch(M749UsdPatchCli.MODES::contains)) {
+            return M749UsdPatchCli.execute(args, out);
+        }
         if (arguments.contains("--help") || arguments.contains("-h")) {
             if (arguments.contains("--read-flash")) return M749ReadFlashCli.execute(new String[]{"--read-flash", "--help"}, out);
             if (arguments.contains("--identify")) return M749ReadFlashCli.identify(new String[]{"--identify", "--help"}, out);
@@ -182,7 +185,7 @@ public final class M749Cli {
             throws IOException, InterruptedException {
         try (RawCanTransport transport = M749ConnectionOptions.open(connection, out)) {
             if (immo != null) { immo.authorize(transport, out); }
-            new M749Uploader(connection.client(transport), out).upload(image, verifyBytes);
+            new M749Uploader(connection.client(transport, out), out).upload(image, verifyBytes);
         }
     }
 
@@ -190,7 +193,7 @@ public final class M749Cli {
             throws IOException, InterruptedException {
         try (RawCanTransport transport = M749ConnectionOptions.open(connection, out)) {
             if (immo != null) { immo.authorize(transport, out); }
-            M749ChecksumReader reader = new M749ChecksumReader(connection.client(transport));
+            M749ChecksumReader reader = new M749ChecksumReader(connection.client(transport, out));
             M749TargetProfile profile = reader.prepareRead();
             if (address != null) {
                 out.accept(String.format("0x%08X = %02X", address, reader.readByte(address)));
@@ -261,6 +264,9 @@ public final class M749Cli {
         out.accept("       m749-cli --upload FILE --socketcan IFACE [--calibration] [--verify-bytes]");
         out.accept("       m749-cli --check-target FILE [--slcan PORT|auto | --socketcan IFACE | --channel CHANNEL|auto]   programming preflight, no flash writes");
         out.accept("                  [--pair-file ECU.pair | --immo-backup PAIRED_FULLFLASH.bin]");
+        out.accept("       m749-cli --inspect-usd NEW_DIRECTORY [connection options]   inspect/save options for I865-on-I832 maintenance");
+        out.accept("       m749-cli --patch-usd INSPECTION_DIRECTORY --dry-run | --confirm-usd-erase [connection options]");
+        out.accept("       m749-cli --verify-usd-patch INSPECTION_DIRECTORY [connection options]; add --help for details");
         out.accept("       m749-cli --read-byte 0xADDRESS --channel PCAN_USBBUS1");
         out.accept("       m749-cli --read-pair ECU.pair --channel PCAN_USBBUS1   read/resume 24 indexed bytes");
         out.accept("                  [--pair-file KNOWN.pair | --immo-backup PAIRED_FULLFLASH.bin]   optional read authorization");

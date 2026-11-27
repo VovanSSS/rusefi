@@ -35,7 +35,7 @@ for arg in "$@"; do
     -*) resolved_args+=("$arg") ;;
     *)
       case "$prev" in
-        --upload|--write-flash|--check-target|--read-flash|--read-pair|--export-pair|--pair-file|--immo-backup)
+        --upload|--write-flash|--check-target|--read-flash|--read-pair|--export-pair|--pair-file|--immo-backup|--inspect-usd|--patch-usd|--verify-usd-patch)
           resolved_args+=("$(resolve_file_arg "$arg")") ;;
         *) resolved_args+=("$arg") ;;
       esac

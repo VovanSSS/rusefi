@@ -14,8 +14,14 @@ import static com.rusefi.m749.M749Identification.bytes;
 
 /** Supported resident-loader programmer with application-side persistent activation. */
 final class M749Uploader {
+    // First boot raises the OEM RAM option (erase/restore) before the app can
+    // answer; on I832 the full image checks + option reload can exceed 15 s.
+    private static final int APPLICATION_READINESS_ATTEMPTS = 120;
     interface Connection {
         byte[] exchange(byte[] request, byte[] prefix, long timeout) throws IOException, InterruptedException;
+        default byte[] exchangeLongRunning(byte[] request, byte[] prefix, long timeout) throws IOException, InterruptedException {
+            return exchange(request, prefix, timeout);
+        }
         void pause(long milliseconds) throws InterruptedException;
     }
 
@@ -244,8 +250,9 @@ final class M749Uploader {
 
     private void awaitApplication() throws IOException, InterruptedException {
         IOException last = null;
+        out.accept("Waiting for application startup; first-install RAM option setup can take about 30 seconds. Keep ECU power on.");
         connection.pause(1_000);
-        for (int attempt = 0; attempt < 10; attempt++) {
+        for (int attempt = 0; attempt < APPLICATION_READINESS_ATTEMPTS; attempt++) {
             try {
                 if (applicationWord(0xF1A0) == 0x4D740101) {
                     return;
