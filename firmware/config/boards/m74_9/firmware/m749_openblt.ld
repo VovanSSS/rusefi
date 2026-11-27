@@ -18,6 +18,8 @@ MEMORY
 {
     boot_intent (rw) : org = 0x20000000, len = 4
     shared (rw) : org = 0x20000004, len = 16
+    boot_diagnostic (rw) : org = 0x20000040, len = 64
+    option_ram (rwx) : org = 0x20001000, len = 4k
     mstack (rw) : org = 0x20020000 - __main_stack_size__, len = __main_stack_size__
     flash0 (rx) : org = 0x08001000, len = 0xF000
     activation (rx) : org = 0x0805FFE0, len = 32
@@ -59,8 +61,16 @@ REGION_ALIAS("HEAP_RAM", ram0);
 /* Preserve the boot intent word across C runtime init (both OEM tokens). */
 SECTIONS {
     .boot_intent (NOLOAD) : { KEEP(*(.boot_intent)) } > boot_intent
+    .boot_diagnostic (NOLOAD) : { KEEP(*(.boot_diagnostic)) } > boot_diagnostic
     .m749_startup : { KEEP(*(.m749_startup)) } > flash1
     .m749_activation : { KEEP(*(.m749_activation)) } > activation
+    .m749_option_ram : ALIGN(4) {
+        __m749_option_start__ = .;
+        KEEP(*(.m749_option_ram))
+        . = ALIGN(4);
+        __m749_option_end__ = .;
+    } > option_ram AT > flash1
+    __m749_option_load__ = LOADADDR(.m749_option_ram);
 }
 
 /* OpenBLT shared params - fixed address, same as m749.ld (the app build).

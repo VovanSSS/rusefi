@@ -15,7 +15,8 @@ BOARDCPPSRC = $(BOARD_DIR)/board_configuration.cpp \
   $(BOARD_DIR)/firmware/board_storage.cpp
 else
 BOARDCPPSRC = $(BOARD_DIR)/board_bootloader.cpp \
-  $(BOARD_DIR)/firmware/boot_activation.cpp
+  $(BOARD_DIR)/firmware/boot_activation.cpp \
+  $(BOARD_DIR)/firmware/boot_ram.cpp
 # The OpenBLT CAN driver hands non-XCP frames to boardCanListener (see
 # board_bootloader.cpp): identity DIDs so `m749_can.sh --identify` works
 # from the XCP state, and the UDS 10 02 handoff into the OEM resident
