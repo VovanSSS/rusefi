@@ -146,7 +146,7 @@ public final class M749Cli {
                 address = Integer.parseUnsignedInt(readAddress.replaceFirst("^0[xX]", ""), 16);
                 M749ChecksumReader.requireAddress(address);
             } catch (IllegalArgumentException e) {
-                out.accept("Invalid flash address; use hexadecimal 0x08000000..0x083EFFFF");
+                out.accept("Invalid address; use hexadecimal 0x08000000..0x083EFFFF or 0x20000000..0x2005FFFF");
                 return 2;
             }
             reader.read(connection, address, null, null, loadCredential(pairFile, immoBackup), out);

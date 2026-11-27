@@ -13,14 +13,17 @@ final class M749ChecksumReader {
     }
 
     static void requireAddress(int address) {
-        if (address < 0x08000000 || address >= 0x083F0000) {
-            throw new IllegalArgumentException("Address must be in 0x08000000..0x083EFFFF");
+        boolean flash = address >= 0x08000000 && address < 0x083F0000;
+        boolean sram = address >= 0x20000000 && address < 0x20060000;
+        if (!flash && !sram) {
+            throw new IllegalArgumentException("Address must be in 0x08000000..0x083EFFFF or 0x20000000..0x2005FFFF");
         }
     }
 
     boolean matches(int address, int length, int sum) throws IOException, InterruptedException {
         requireAddress(address);
-        if (length <= 0 || (long) address + length > 0x083F0000L || sum < 0 || sum > 65535) {
+        long limit = address >= 0x20000000 ? 0x20060000L : 0x083F0000L;
+        if (length <= 0 || (long) address + length > limit || sum < 0 || sum > 65535) {
             throw new IllegalArgumentException("Invalid checksum range or sum");
         }
         if (Thread.currentThread().isInterrupted()) { throw new InterruptedException(); }
