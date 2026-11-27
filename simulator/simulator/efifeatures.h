@@ -28,7 +28,9 @@
  * <p>
  * Note the simulator and unit_tests keep their own efifeatures.h copies that bypass all of this.
 */
+#ifndef EFI_LTFT_CONTROL
 #define EFI_LTFT_CONTROL LTFT_PAGE_ENABLED
+#endif
 #define EFI_AUX_VALVES FALSE
 
 #define EFI_TS_TUNNEL_CAN TRUE
@@ -147,6 +149,11 @@
 #endif
 
 #define EFI_CAN_SUPPORT TRUE
+
+// [tag:skip_can2_init]
+#ifndef SKIP_CAN2_INIT
+#define SKIP_CAN2_INIT FALSE
+#endif
 
 #ifndef EFI_UDS
 #define EFI_UDS FALSE

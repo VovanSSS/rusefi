@@ -3,7 +3,10 @@ package com.rusefi.ui.logview;
 import com.rusefi.logview.CsvLogReader;
 import org.junit.jupiter.api.Test;
 
+import javax.swing.SwingUtilities;
+import java.awt.Component;
 import java.awt.event.MouseEvent;
+import java.awt.event.MouseWheelEvent;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.StringReader;
@@ -365,5 +368,130 @@ class LogChartSettingsTest {
         toolbar.valuesOff.doClick();
         assertEquals("Values: Off  ▾", toolbar.valuesButton.getText());
         assertFalse(toolbar.atClick.isEnabled(), "nothing to place while off");
+    }
+
+    @Test
+    void smoothingPopupAppliesTheGlobalDisplayWindowAtOnce() {
+        ChartSettings settings = new ChartSettings();
+        int[] repaints = {0};
+        ChartToolbar toolbar = new ChartToolbar(settings, () -> repaints[0]++, null,
+                new TimelineSmoothingWindow(4, 10_000));
+
+        assertEquals("Display smoothing: Raw  \u25BE", toolbar.smoothingButton.getText());
+        assertFalse(toolbar.smoothingRawButton.isVisible());
+        assertTrue(toolbar.smoothingOff.isSelected());
+        assertFalse(toolbar.smoothingInput.isEnabled(), "no window to edit while Raw");
+
+        toolbar.smoothingOn.doClick();
+        assertEquals(0.1, settings.getSmoothingWindowSeconds(), 1e-9, "starts at 100 ms");
+        assertTrue(toolbar.smoothingInput.isEnabled());
+        assertEquals(1, repaints[0]);
+
+        toolbar.smoothingInput.setValue(5_000);
+        assertEquals(5, settings.getSmoothingWindowSeconds(), 1e-9, "applies while typing, no OK needed");
+        assertEquals("Display smoothing: 5000 ms  \u25BE", toolbar.smoothingButton.getText());
+        assertTrue(toolbar.smoothingRawButton.isVisible());
+        assertEquals(2, repaints[0]);
+
+        toolbar.smoothingRawButton.doClick();
+        assertEquals(0, settings.getSmoothingWindowSeconds());
+        assertTrue(toolbar.smoothingOff.isSelected(), "the popup follows the Raw button");
+        assertFalse(toolbar.smoothingInput.isEnabled());
+        assertEquals("Display smoothing: Raw  \u25BE", toolbar.smoothingButton.getText());
+        assertEquals(3, repaints[0]);
+
+        toolbar.smoothingOn.doClick();
+        assertEquals(5, settings.getSmoothingWindowSeconds(), 1e-9, "back to the last window");
+
+        settings.setSmoothingWindowSeconds(0.3);
+        toolbar.updateControls();
+        assertEquals(300, toolbar.smoothingInput.getValue(), "follows changes made elsewhere, e.g. the wheel");
+        assertEquals(0.3, settings.getSmoothingWindowSeconds(), 1e-9, "syncing the input is not a change");
+    }
+
+    @Test
+    void wheelStepsToTheNextHundredMillisecondsWithinTheLimits() {
+        TimelineSmoothingWindow limits = new TimelineSmoothingWindow(20, 1_000);
+        assertEquals(200, ChartToolbar.wheelStep(100, 1, limits));
+        assertEquals(400, ChartToolbar.wheelStep(100, 3, limits));
+        assertEquals(200, ChartToolbar.wheelStep(150, 1, limits), "snaps up to a multiple");
+        assertEquals(100, ChartToolbar.wheelStep(150, -1, limits), "snaps down to a multiple");
+        assertEquals(100, ChartToolbar.wheelStep(200, -1, limits));
+        assertEquals(20, ChartToolbar.wheelStep(100, -1, limits), "stops at the shortest window, not Raw");
+        assertEquals(20, ChartToolbar.wheelStep(20, -1, limits));
+        assertEquals(1_000, ChartToolbar.wheelStep(950, 2, limits), "stops at the longest window");
+    }
+
+    @Test
+    void wheelOverTheSmoothingButtonChangesItOnlyWhileSmoothing() {
+        ChartSettings settings = new ChartSettings();
+        int[] repaints = {0};
+        ChartToolbar toolbar = new ChartToolbar(settings, () -> repaints[0]++, null,
+                new TimelineSmoothingWindow(4, 10_000));
+
+        toolbar.wheelSmoothing(wheel(toolbar, -1));
+        assertEquals(0, settings.getSmoothingWindowSeconds(), "Raw stays Raw");
+        assertEquals(0, repaints[0]);
+
+        settings.setSmoothingWindowSeconds(0.1);
+        toolbar.wheelSmoothing(wheel(toolbar, -1));
+        assertEquals(0.2, settings.getSmoothingWindowSeconds(), 1e-9, "wheel up widens");
+        assertEquals("Display smoothing: 200 ms  \u25BE", toolbar.smoothingButton.getText());
+        toolbar.wheelSmoothing(wheel(toolbar, 1));
+        toolbar.wheelSmoothing(wheel(toolbar, 1));
+        assertEquals(0.004, settings.getSmoothingWindowSeconds(), 1e-9, "wheel down narrows to the shortest window");
+        assertEquals(3, repaints[0]);
+    }
+
+    private static MouseWheelEvent wheel(ChartToolbar toolbar, int rotation) {
+        return new MouseWheelEvent(toolbar.smoothingButton, MouseEvent.MOUSE_WHEEL, 0, 0, 5, 5, 0, false,
+                MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, rotation);
+    }
+
+    @Test
+    void smoothingInputUsesTheTypicalIntervalAndLogDuration() throws IOException {
+        TimelineSmoothingWindow window = TimelineSmoothingWindow.of(sparseLog());
+        assertEquals(1_000, window.minimumMs, "1 Hz logging has a 1000 ms interval");
+        assertEquals(10_000, window.maximumMs, "the input can cover the whole ten-second log");
+    }
+
+    @Test
+    void toolbarCompactsBeforeItWrapsAndNeverHidesActions() throws Exception {
+        // Resize callbacks run on the EDT; keep measurements on that thread too.
+        SwingUtilities.invokeAndWait(() -> {
+            ChartToolbar toolbar = new ChartToolbar(new ChartSettings(), () -> {
+            }, component -> {
+            });
+            int fullWidth = toolbar.naturalRowWidth();
+            toolbar.setSize(fullWidth, 1_000);
+            toolbar.updateResponsiveLayout();
+            int singleRowHeight = toolbar.getPreferredSize().height;
+            assertTrue(toolbar.plotLabel.isVisible());
+            assertTrue(toolbar.cursorLabel.isVisible());
+            assertEquals("Display smoothing: Raw  \u25BE", toolbar.smoothingButton.getText());
+
+            toolbar.setSize(fullWidth - 1, 1_000);
+            toolbar.updateResponsiveLayout();
+            int compactHeight = toolbar.getPreferredSize().height;
+            assertEquals(singleRowHeight, compactHeight, "labels compact before controls need another row");
+            assertFalse(toolbar.plotLabel.isVisible());
+            assertFalse(toolbar.cursorLabel.isVisible());
+            assertEquals("Smoothing: Raw  \u25BE", toolbar.smoothingButton.getText());
+            assertTrue(toolbar.measureButton.getParent().isVisible());
+            assertTrue(toolbar.statsButton.getParent().isVisible());
+
+            toolbar.setSize(500, 1_000);
+            toolbar.updateResponsiveLayout();
+            int wrappedHeight = toolbar.getPreferredSize().height;
+            assertTrue(wrappedHeight > compactHeight, "extremely narrow windows wrap the same controls dynamically");
+            toolbar.setSize(500, wrappedHeight);
+            toolbar.doLayout();
+            for (Component control : toolbar.getComponents()) {
+                if (control.isVisible()) {
+                    assertTrue(control.getY() + control.getHeight() <= wrappedHeight,
+                            control + " is clipped below the toolbar");
+                }
+            }
+        });
     }
 }

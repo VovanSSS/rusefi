@@ -3,20 +3,22 @@ package com.rusefi.ui.widgets.tune;
 import com.devexperts.logging.Logging;
 import com.formdev.flatlaf.FlatClientProperties;
 import com.opensr5.ConfigurationImage;
-import com.opensr5.ConfigurationImageMetaVersion0_0;
 import com.opensr5.ConfigurationImageWithMeta;
 import com.opensr5.ini.IniFileModel;
+import com.opensr5.ini.field.IniField;
 import com.rusefi.binaryprotocol.BinaryProtocol;
 import com.rusefi.io.UpdateOperationCallbacks;
 import com.rusefi.maintenance.CalibrationsHelper;
 import com.rusefi.maintenance.CalibrationsInfo;
-import com.rusefi.maintenance.CalibrationsUpdater;
 import com.rusefi.maintenance.OfflineTuneLoader;
 import com.rusefi.maintenance.jobs.AsyncJob;
 import com.rusefi.maintenance.jobs.AsyncJobExecutor;
 import com.rusefi.maintenance.jobs.JobHelper;
+import com.rusefi.tune.xml.Constant;
 import com.rusefi.tune.xml.Msq;
 import com.rusefi.tune.xml.MsqFactory;
+import com.rusefi.tune.xml.Page;
+import com.rusefi.util.RestorePointStore;
 import com.rusefi.ui.UIContext;
 import com.rusefi.ui.basic.LoadTuneHelper;
 import com.rusefi.ui.widgets.JoinedButtons;
@@ -27,38 +29,44 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
-import java.util.Arrays;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
-import java.util.TreeMap;
-import java.util.concurrent.CountDownLatch;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
  * Toolbar for the Tune tab: Burn, Discard, Undo, and Redo buttons.
- * Also owns the undo/redo history stacks and the undo debounce timer
+ * Also owns the undo/redo history stacks and the upload/debounce timers
  * so they are kept out of TuningPane.
- * <p>
- * The ECU configuration is written ONLY when the user presses the Burn
- * button (or confirms the exit prompt): edits update the local session
- * image only - there is no live upload and no automatic re-write.
  */
 public class TuningToolbarWidget {
     private static final Logging log = Logging.getLogging(TuningToolbarWidget.class);
     private static final int MAX_UNDO = 15;
     private static final int IDLE_TIMEOUT_MS = 300;
+    private static final int UPLOAD_DELAY_MS = 100;
+    static final String BURN_NOTE = "Burned. Previous tune kept as a restore point";
+    /** Long enough to read the Burn note and click its link. */
+    private static final int NOTE_MS = 8000;
 
     private final JPanel panel;
+    private Window dialogOwner;
     private final JButton burnButton;
     private final JButton discardButton;
-
-    private final CalibrationDialogWidget right;
 
     /** [tag:offline_tune] Shows offline / unburned-edit state. Empty when connected and clean. */
     private final JLabel stateLabel = new JLabel();
     private final UIContext uiContext;
+    private final Consumer<Runnable> submit;
     private final AtomicReference<ConfigurationImage> sessionImage;
 
     private final ArrayDeque<ConfigurationImage> undoStack = new ArrayDeque<>();
@@ -67,17 +75,43 @@ public class TuningToolbarWidget {
 
     /** [tag:offline_tune] Baseline image for discard — set when a tune is loaded (from ECU or MSQ file). */
     private ConfigurationImage baselineImage;
+    private ConfigurationImage savedFileBaseline;
 
     private final JButton undoButton = new JButton("Undo");
     private final JButton redoButton = new JButton("Redo");
 
     private AbstractAction loadTuneAction;
+    /** Where the tune is kept before each Burn and Load tune. */
+    private volatile RestorePointStore restorePoints = RestorePointStore.shared();
     private AbstractAction saveTuneAction;
     private AbstractAction saveTuneAsAction;
+    private AbstractAction createRestorePointAction;
+    /** Writes restore points made by hand off the EDT. */
+    private java.util.concurrent.Executor fileWork = work -> new Thread(work, "restore-point").start();
+    /** Ends a {@link #showNote} message: the toolbar state comes back. */
+    private final Timer noteTimer = new Timer(NOTE_MS, e -> refreshState());
+    /** The link of the note shown, null for none. */
+    private Runnable noteAction;
+    private Runnable showRestorePoints = () -> { };
+    private final java.awt.event.MouseAdapter noteClick = new java.awt.event.MouseAdapter() {
+        @Override
+        public void mouseClicked(java.awt.event.MouseEvent e) {
+            Runnable action = noteAction;
+            if (action != null && SwingUtilities.isLeftMouseButton(e)) {
+                action.run();
+            }
+        }
+    };
     private final JFileChooser saveTuneChooser = createMsqFileChooser();
 
     private final Timer undoCommitTimer;
+    private final Timer uploadTimer;
     private volatile boolean firmwareUpdateInProgress;
+    private boolean burnInProgress;
+    private boolean saveInProgress;
+    private Runnable onBaselineChanged = () -> { };
+    private long editGeneration;
+    private volatile long connectionGeneration;
     private Consumer<String> errorHandler = message -> JOptionPane.showMessageDialog(null, message, "Error", JOptionPane.ERROR_MESSAGE);
 
     /**
@@ -95,10 +129,26 @@ public class TuningToolbarWidget {
                                  UpdateOperationCallbacks loadCallbacks,
                                  Runnable onLoadStarted,
                                  Consumer<Boolean> onLoadFinished) {
+        this(uiContext, right, currentKey, sessionImage, baselineImage, loadCallbacks,
+            onLoadStarted, onLoadFinished, operation -> uiContext.getLinkManager().submit(operation));
+    }
+
+    TuningToolbarWidget(UIContext uiContext,
+                        CalibrationDialogWidget right,
+                        AtomicReference<String> currentKey,
+                        AtomicReference<ConfigurationImage> sessionImage,
+                        ConfigurationImage baselineImage,
+                        UpdateOperationCallbacks loadCallbacks,
+                        Runnable onLoadStarted,
+                        Consumer<Boolean> onLoadFinished,
+                        Consumer<Runnable> submit) {
         this.uiContext = uiContext;
-        this.right = right;
+        this.submit = submit;
         this.sessionImage = sessionImage;
         this.baselineImage = baselineImage;
+        resetTuneFileBaseline(baselineImage);
+        noteTimer.setRepeats(false);
+        stateLabel.addMouseListener(noteClick);
         undoButton.setEnabled(false);
         redoButton.setEnabled(false);
         undoButton.setToolTipText("Undo the last tune change");
@@ -123,6 +173,9 @@ public class TuningToolbarWidget {
 
         undoCommitTimer = new Timer(IDLE_TIMEOUT_MS, e -> flushUndoBaseline.run());
         undoCommitTimer.setRepeats(false);
+
+        uploadTimer = new Timer(UPLOAD_DELAY_MS, e -> uploadPendingChanges());
+        uploadTimer.setRepeats(false);
 
         burnButton = getBurnToEcuButton(uiContext, right, sessionImage);
         burnButton.setEnabled(uiContext.getBinaryProtocol() != null);
@@ -149,7 +202,10 @@ public class TuningToolbarWidget {
             // [tag:detached_calibration_sync] Restored windows may be open before a primary page
             // is selected. Publish replacements even with a null key (also redo/discard/load below).
             right.update(key, uiContext.iniFileState.getIniFileModel(), sessionImage.get());
+            publishReplacement();
             updateButtons.run();
+            // the replaced tune can be clean again, or differ in another number of values
+            refreshState();
         });
 
         redoButton.addActionListener(e -> {
@@ -165,20 +221,13 @@ public class TuningToolbarWidget {
             sessionImage.set(redoStack.pop());
             String key = currentKey.get();
             right.update(key, uiContext.iniFileState.getIniFileModel(), sessionImage.get());
+            publishReplacement();
             updateButtons.run();
+            refreshState();
         });
 
-        panel = new JPanel(new FlowLayout(FlowLayout.LEFT, JoinedButtons.ROW_GAP, 6));
         // sits on the Tuning tab's toolbar strip (TuningPane), which supplies the colour
-        panel.setOpaque(false);
-        stateLabel.setBorder(BorderFactory.createEmptyBorder(0, 6, 0, 0));
-        // same controls as the Gauges and Lua toolbars [tag:console_theme]: 36 px tall, primary
-        // Burn, outlined groups; Undo and Redo joined as one control
-        burnButton.setPreferredSize(new Dimension(burnButton.getPreferredSize().width + 24, JoinedButtons.HEIGHT));
-        panel.add(burnButton);
-        panel.add(new JoinedButtons(discardButton));
-        panel.add(new JoinedButtons(undoButton, redoButton));
-        panel.add(stateLabel);
+        panel = layOut(CONTROLS_TOP, stateLabel, burnButton, discardButton, undoButton, redoButton);
 
         // [tag:offline_tune] Refresh the state label whenever offline mode toggles (e.g. Load Tune
         // while disconnected). Edit/discard/burn/connect/disconnect paths call refreshState() directly.
@@ -187,38 +236,127 @@ public class TuningToolbarWidget {
     }
 
     /**
+     * Same controls as the Tuning toolbar [tag:console_theme]: 36 px tall, primary Burn, outlined
+     * groups, Undo and Redo joined as one control, then the state label.
+     * [tag:tune_controls_position] Burn sits {@link #CONTROLS_LEFT} px from the screen edge and
+     * {@link #CONTROLS_TOP} px below the tab row on both Tuning and Gauges, so switching tabs never moves it.
+     */
+    private static JPanel layOut(int vgap, JLabel label, JButton burn, JButton discard, JButton undo, JButton redo) {
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.LEFT, JoinedButtons.ROW_GAP, vgap));
+        row.setOpaque(false);
+        burn.setPreferredSize(new Dimension(burn.getPreferredSize().width + 24, JoinedButtons.HEIGHT));
+        row.add(burn);
+        row.add(new JoinedButtons(discard));
+        row.add(new JoinedButtons(undo, redo));
+        label.setBorder(BorderFactory.createEmptyBorder(0, 6, 0, 0));
+        row.add(label);
+        return row;
+    }
+
+    /** [tag:tune_controls_position] Left inset of the Tuning strip (TuningPane) plus the row gap. */
+    public static final int CONTROLS_LEFT = 4 + JoinedButtons.ROW_GAP;
+    /** [tag:tune_controls_position] The Tuning toolbar row's vertical gap. */
+    public static final int CONTROLS_TOP = 6;
+
+    /**
+     * Disabled Burn / Discard / Undo / Redo laid out exactly like {@link #createMirrorControls()}, holding
+     * their place on another screen until the Tuning pane (built on first use) supplies the live ones.
+     */
+    public static JComponent createPlaceholderControls() {
+        JButton burn = new JButton("Burn to ECU");
+        burn.putClientProperty(FlatClientProperties.STYLE_CLASS, "primary");
+        JButton[] buttons = {burn, new JButton("Discard changes"), new JButton("Undo"), new JButton("Redo")};
+        for (JButton button : buttons) {
+            button.setEnabled(false);
+        }
+        return layOut(0, new JLabel(), buttons[0], buttons[1], buttons[2], buttons[3]);
+    }
+
+    /**
+     * Burn / Discard / Undo / Redo for another screen, e.g. the Gauges toolbar, where settings windows edit
+     * the same tune. Each button runs this toolbar's own handler and follows its enabled state, so both
+     * places always agree; the label repeats the unburned-changes text.
+     */
+    public JComponent createMirrorControls() {
+        JLabel label = new JLabel();
+        // a note's link works here too
+        label.addMouseListener(noteClick);
+        Runnable syncLabel = () -> {
+            label.setCursor(stateLabel.getCursor());
+            label.setToolTipText(stateLabel.getToolTipText());
+            label.setText(stateLabel.getText());
+            label.setForeground(stateLabel.getForeground());
+        };
+        stateLabel.addPropertyChangeListener("text", e -> syncLabel.run());
+        stateLabel.addPropertyChangeListener("foreground", e -> syncLabel.run());
+        syncLabel.run();
+        return layOut(0, label, mirrorOf(burnButton), mirrorOf(discardButton), mirrorOf(undoButton),
+            mirrorOf(redoButton));
+    }
+
+    private static JButton mirrorOf(JButton original) {
+        JButton mirror = new JButton(original.getText());
+        mirror.setToolTipText(original.getToolTipText());
+        mirror.putClientProperty(FlatClientProperties.STYLE_CLASS,
+            original.getClientProperty(FlatClientProperties.STYLE_CLASS));
+        mirror.setEnabled(original.isEnabled());
+        original.addPropertyChangeListener("enabled", e -> mirror.setEnabled(original.isEnabled()));
+        mirror.addActionListener(e -> {
+            if (original.isEnabled()) {
+                for (java.awt.event.ActionListener listener : original.getActionListeners()) {
+                    listener.actionPerformed(e);
+                }
+            }
+        });
+        return mirror;
+    }
+
+    /**
      * [tag:offline_tune] Updates the toolbar state label from current offline mode + dirty state.
      * Empty (invisible) when connected with no pending edits.
      */
     public void refreshState() {
-        boolean dirty = hasUnsavedChanges(sessionImage.get()) || hasDirtySecondaryPages();
-        stateLabel.setText(stateLabelText(uiContext.isOfflineMode(), dirty));
+        ConfigurationImage current = sessionImage.get();
+        boolean dirty = hasUnsavedChanges(current);
+        IniFileModel ini = uiContext.iniFileState == null ? null : uiContext.iniFileState.getIniFileModel();
+        int changedValues = dirty ? changedValueCount(ini, current, baselineImage) : 0;
+        // the state replaces any note, and its link
+        noteAction = null;
+        stateLabel.setCursor(Cursor.getDefaultCursor());
+        stateLabel.setToolTipText(null);
+        stateLabel.setText(stateLabelText(uiContext.isOfflineMode(), dirty, changedValues));
         stateLabel.setForeground(dirty ? TuningStyle.dirty() : TuningStyle.muted());
-        updateBurnButtonState();
     }
 
-    private boolean hasDirtySecondaryPages() {
-        return right != null && !right.getDirtySecondaryPages().isEmpty();
-    }
-
-    private void updateBurnButtonState() {
-        boolean enabled = uiContext.getBinaryProtocol() != null &&
-            (hasUnsavedChanges(sessionImage.get()) || hasDirtySecondaryPages());
-        for (Component c : panel.getComponents()) {
-            if (c instanceof JButton && "Burn to ECU".equals(((JButton) c).getText())) {
-                ((JButton) c).setEnabled(enabled);
-                break;
-            }
+    /**
+     * [tag:unburned_marks] How many settings and table/curve cells of {@code current} differ from the
+     * last burned tune; 0 without an .ini or a burned tune.
+     */
+    static int changedValueCount(IniFileModel ini, ConfigurationImage current, ConfigurationImage burned) {
+        if (ini == null) {
+            return 0;
         }
+        return UnburnedChanges.of(current, burned).countChanged(ini.getAllIniFields().values());
+    }
+
+    static String stateLabelText(boolean offline, boolean dirty) {
+        return stateLabelText(offline, dirty, 0);
     }
 
     /**
      * Pure label-text logic for the offline/dirty toolbar indicator. Package-private and static so it
      * can be unit-tested without Swing (see {@code TuningToolbarStateLabelTest}).
+     *
+     * @param changedValues settings and cells changed since the last burn; 0 shows no count, e.g. when
+     *                      only bytes no setting covers differ
      */
-    static String stateLabelText(boolean offline, boolean dirty) {
+    static String stateLabelText(boolean offline, boolean dirty, int changedValues) {
         if (dirty) {
-            return offline ? "Local changes not burned to ECU" : "Pending changes not burned";
+            String text = offline ? "Local changes not burned to ECU" : "Pending changes not burned";
+            if (changedValues > 0) {
+                text += " (" + changedValues + (changedValues == 1 ? " value)" : " values)");
+            }
+            return text;
         }
         return offline ? "Offline tune" : "";
     }
@@ -234,7 +372,7 @@ public class TuningToolbarWidget {
     }
 
     public void burnToEcuAndThen(CalibrationDialogWidget right, Runnable onSuccess) {
-        if (firmwareUpdateInProgress) {
+        if (firmwareUpdateInProgress || burnInProgress) {
             return;
         }
         BinaryProtocol bp = uiContext.getBinaryProtocol();
@@ -245,50 +383,72 @@ public class TuningToolbarWidget {
         if (bp == null || toBurn == null) {
             return;
         }
-        final ConfigurationImage image = toBurn;
-        final Map<Integer, ConfigurationImage> secondary = right.getDirtySecondaryPages();
-        sessionImage.set(image);
-        uiContext.getLinkManager().submit(() -> {
-            // Single write path: diff the image against the ECU, upload only the changed
-            // regions, and burn. With no differences this is a no-op (nothing is written,
-            // nothing is burned) - the Burn button is the ONLY source of configuration
-            // writes to the ECU.
-            try {
-                bp.uploadChanges(image);
-            } catch (Exception ex) {
-                log.error("Burn to ECU failed", ex);
-                SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(
-                    panel, "Failed to burn to ECU: " + ex.getMessage(), "Burn failed", JOptionPane.ERROR_MESSAGE));
-                return;
-            }
-            // Secondary TS pages (second VE/ignition tables): the page-0 upload protocol does
-            // not cover them, so write each edited page explicitly and burn it.
-            for (Map.Entry<Integer, ConfigurationImage> entry : secondary.entrySet()) {
-                final int pageIdentifier = entry.getKey();
-                final ConfigurationImage pageImage = entry.getValue();
-                bp.writeInBlocks(pageImage.getContent(), 0, 0, pageImage.getSize(), pageIdentifier);
-                byte[] uploaded = bp.readFromPage(pageIdentifier, 0, pageImage.getSize());
-                if (!Arrays.equals(pageImage.getContent(), uploaded)) {
-                    log.warn(String.format("Failed to verify secondary page 0x%04X after write", pageIdentifier));
-                    continue;
+        uploadTimer.stop();
+        final ConfigurationImage image = toBurn.clone();
+        final IniFileModel ini = uiContext.iniFileState.getIniFileModel();
+        final RestorePointStore store = restorePoints;
+        final long savedEditGeneration = editGeneration;
+        final long savedConnectionGeneration = connectionGeneration;
+        burnInProgress = true;
+        burnButton.setEnabled(false);
+        discardButton.setEnabled(false);
+        loadTuneAction.setEnabled(false);
+        try {
+            submit.accept(() -> {
+                // the ECU's tune as it is before this Burn replaces it
+                boolean previousKept = saveRestorePoint(store, bp.getControllerConfiguration(), ini,
+                    RestorePointStore.Reason.BEFORE_BURN, RestorePointsWindow.vehicleNameOf(image, ini));
+                RuntimeException failure = null;
+                try {
+                    bp.uploadChangesWithoutBurn(image);
+                    bp.burn();
+                    bp.setConfigurationImage(image);
+                } catch (RuntimeException ex) {
+                    failure = ex;
                 }
-                if (!bp.burnPage(pageIdentifier)) {
-                    log.warn(String.format("Failed to burn secondary page 0x%04X", pageIdentifier));
-                }
-            }
-            SwingUtilities.invokeLater(() -> {
-                right.markSecondaryPagesClean();
-                setBaselineImage(image.clone());
-                if (onSuccess != null) {
-                    onSuccess.run();
-                }
+                RuntimeException operationFailure = failure;
+                SwingUtilities.invokeLater(() -> {
+                    boolean sameConnection = savedConnectionGeneration == connectionGeneration
+                        && uiContext.getBinaryProtocol() == bp;
+                    ConfigurationImage currentImage = sessionImage.get();
+                    boolean sameTune = currentImage != null
+                        && java.util.Arrays.equals(currentImage.getContent(), image.getContent());
+                    boolean noNewEdits = savedEditGeneration == editGeneration && sameTune;
+                    burnInProgress = false;
+                    burnButton.setEnabled(!firmwareUpdateInProgress && uiContext.getBinaryProtocol() != null);
+                    discardButton.setEnabled(baselineImage != null);
+                    loadTuneAction.setEnabled(!firmwareUpdateInProgress);
+                    if (!sameConnection) {
+                        return;
+                    }
+                    if (operationFailure != null) {
+                        refreshState();
+                        errorHandler.accept("Failed to burn tune: " + operationFailure.getMessage());
+                        return;
+                    }
+                    setBaselineImage(image.clone());
+                    refreshState();
+                    if (previousKept) {
+                        showNote(BURN_NOTE, "Restore points", showRestorePoints);
+                    }
+                    if (noNewEdits && onSuccess != null) {
+                        onSuccess.run();
+                    }
+                });
             });
-        });
+        } catch (RuntimeException ex) {
+            burnInProgress = false;
+            burnButton.setEnabled(uiContext.getBinaryProtocol() != null);
+            discardButton.setEnabled(baselineImage != null);
+            loadTuneAction.setEnabled(!firmwareUpdateInProgress);
+            errorHandler.accept("Failed to burn tune: " + ex.getMessage());
+        }
     }
 
     /** Call when ECU connects to enable the burn button. */
     public void onEcuConnected() {
-        updateBurnButtonState();
+        connectionGeneration++;
+        burnButton.setEnabled(!burnInProgress);
         refreshState();
     }
 
@@ -301,21 +461,97 @@ public class TuningToolbarWidget {
         discardButton.setToolTipText("Restore the tune from the last load or burn");
 
         discardButton.addActionListener(e -> {
-            if (baselineImage == null) {
+            if (burnInProgress || baselineImage == null) {
                 return;
             }
-            sessionImage.set(baselineImage.clone());
+            uploadTimer.stop();
+            ConfigurationImage restoration = baselineImage.clone();
+            sessionImage.set(restoration);
             String key = currentKey.get();
-            right.update(key, uiContext.iniFileState.getIniFileModel(), sessionImage.get());
+            right.update(key, uiContext.iniFileState.getIniFileModel(), restoration);
+            publishReplacement();
             undoCommitTimer.stop();
             undoStack.clear();
             redoStack.clear();
             undoBaseline.set(null);
             updateButtons.run();
             refreshState();
+
+            BinaryProtocol bp = uiContext.getBinaryProtocol();
+            if (bp == null || firmwareUpdateInProgress || uiContext.isOfflineMode()) {
+                return;
+            }
+            ConfigurationImage snapshot = restoration.clone();
+            long savedConnectionGeneration = connectionGeneration;
+            try {
+                submit.accept(() -> {
+                    if (savedConnectionGeneration != connectionGeneration
+                            || uiContext.getBinaryProtocol() != bp
+                            || firmwareUpdateInProgress || uiContext.isOfflineMode()) {
+                        return;
+                    }
+                    try {
+                        bp.uploadChangesWithoutBurn(snapshot);
+                    } catch (RuntimeException ex) {
+                        SwingUtilities.invokeLater(() ->
+                            errorHandler.accept("Failed to restore tune to ECU: " + ex.getMessage()));
+                    }
+                });
+            } catch (RuntimeException ex) {
+                SwingUtilities.invokeLater(() ->
+                    errorHandler.accept("Failed to restore tune to ECU: " + ex.getMessage()));
+            }
         });
 
         return discardButton;
+    }
+
+    /**
+     * Tells views following the working tune ({@link UIContext#fireConfigImageChanged}: Pinout's Tune use,
+     * the context's current image) that Undo, Redo or Discard replaced it. An edit notifies through the
+     * dialog's change callback, but these replace the tune directly, so without this those views keep showing
+     * the replaced tune (TuningUndoNotificationTest).
+     */
+    private void publishReplacement() {
+        ConfigurationImage image = sessionImage.get();
+        if (image != null) {
+            uiContext.fireConfigImageChanged(image);
+        }
+    }
+
+    private void uploadPendingChanges() {
+        if (firmwareUpdateInProgress) {
+            return;
+        }
+        BinaryProtocol bp = uiContext.getBinaryProtocol();
+        ConfigurationImage image = sessionImage.get();
+        if (bp == null || image == null) {
+            return;
+        }
+        final ConfigurationImage snapshot = image.clone();
+        try {
+            submit.accept(() -> {
+                try {
+                    bp.uploadChangesWithoutBurn(snapshot);
+                } catch (RuntimeException ex) {
+                    SwingUtilities.invokeLater(() ->
+                        errorHandler.accept("Failed to upload tune: " + ex.getMessage()));
+                }
+            });
+        } catch (RuntimeException ex) {
+            SwingUtilities.invokeLater(() ->
+                errorHandler.accept("Failed to upload tune: " + ex.getMessage()));
+        }
+    }
+
+    /** Fires the pending debounce upload deterministically in unit tests. */
+    void flushUploadTimerForUnitTest() {
+        uploadTimer.stop();
+        uploadPendingChanges();
+    }
+
+    boolean isUploadTimerRunningForUnitTest() {
+        return uploadTimer.isRunning();
     }
 
     private void buildLoadTuneAction(UIContext uiContext,
@@ -329,11 +565,31 @@ public class TuningToolbarWidget {
         loadTuneAction = new AbstractAction(LoadTuneHelper.LOAD_TUNE_TEXT) {
             @Override
             public void actionPerformed(ActionEvent e) {
-                if (firmwareUpdateInProgress) {
+                if (firmwareUpdateInProgress || burnInProgress || saveInProgress) {
+                    return;
+                }
+                ConfigurationImage current = imageToSave(right.getWorkingImage(), sessionImage.get(), null, baselineImage);
+                if (hasUnsavedFileChanges(current)) {
+                    String[] options = {"Save", "Continue Without Saving", "Cancel"};
+                    int choice = JOptionPane.showOptionDialog(getDialogParent(),
+                        "The current tune has changes that have not been saved to an .msq file.",
+                        "Unsaved Tune", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[2]);
+                    if (choice == 0) {
+                        saveTuneAndThen(right, this::chooseTune);
+                    } else if (choice == 1) {
+                        chooseTune();
+                    }
+                    return;
+                }
+                chooseTune();
+            }
+
+            private void chooseTune() {
+                if (firmwareUpdateInProgress || burnInProgress || saveInProgress) {
                     return;
                 }
                 TuneFileFolder.openIn(chooser);
-                if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) {
+                if (chooser.showOpenDialog(getDialogParent()) != JFileChooser.APPROVE_OPTION) {
                     return;
                 }
                 TuneFileFolder.remember(chooser.getSelectedFile());
@@ -350,8 +606,11 @@ public class TuningToolbarWidget {
                             JobHelper.doJob(() -> {
                                 try {
                                     cb.logLine("Loading " + fileName + "...");
-                                    OfflineTuneLoader.Result result = OfflineTuneLoader.loadTuneFromFile(
-                                        path, null, cb::logLine);
+                                    BinaryProtocol bp = uiContext.isOfflineMode() ? null : uiContext.getBinaryProtocol();
+                                    OfflineTuneLoader.Result result = bp == null
+                                        ? OfflineTuneLoader.loadTuneFromFile(path, null, cb::logLine)
+                                        : OfflineTuneLoader.loadConnectedTuneFromFile(
+                                            path, uiContext.iniFileState.getIniFileModel(), cb::logLine);
                                     if (result == null) {
                                         cb.error();
                                         SwingUtilities.invokeLater(() -> onLoadFinished.accept(true));
@@ -364,7 +623,6 @@ public class TuningToolbarWidget {
                                         return;
                                     }
                                     cb.logLine("Applying tune fields...");
-                                    BinaryProtocol bp = uiContext.getBinaryProtocol();
                                     IniFileModel targetIni = bp == null
                                         ? result.ini
                                         : uiContext.iniFileState.getIniFileModel();
@@ -374,97 +632,41 @@ public class TuningToolbarWidget {
                                         bp == null ? null : bp.getControllerConfiguration(),
                                         baselineImage
                                     );
+                                    // the tune open now, unburned changes too: loading replaces it (and the ECU's)
+                                    saveRestorePoint(restorePoints, currentImage,
+                                        uiContext.iniFileState.getIniFileModel(), RestorePointStore.Reason.BEFORE_LOAD);
                                     ConfigurationImage base = currentImage == null
-                                        ? new ConfigurationImage(targetIni.getMetaInfo().getPageSize(0))
+                                        ? new ConfigurationImage(targetIni.getMetaInfo().getPageSize(0), targetIni.getByteOrder())
                                         : currentImage.clone();
-
-                                    CalibrationsInfo mergedCalibrations = null;
-                                    ConfigurationImage newImage;
-                                    if (bp == null) {
-                                        // [tag:offline_tune] no ECU: page 0 only, editor session
-                                        newImage = result.image;
-                                    } else {
-                                        // Connected: merge the tune onto the working image (page 0)
-                                        // plus the ECU's current secondary TS pages, so fields that
-                                        // live outside the main image (second VE/ignition tables,
-                                        // lua, ...) are restored as well and only changed pages burn.
-                                        // All ECU IO must run on the LinkManager thread.
-                                        AtomicReference<ConfigurationImage> newImageRef = new AtomicReference<>();
-                                        AtomicReference<CalibrationsInfo> mergedRef = new AtomicReference<>();
-                                        CountDownLatch latch = new CountDownLatch(1);
-                                        uiContext.getLinkManager().submit(() -> {
-                                            try {
-                                                Map<Integer, ConfigurationImageWithMeta> targetPages = new TreeMap<>();
-                                                targetPages.put(0, ConfigurationImageWithMeta.valueOf(targetIni, base));
-                                                for (int pageIndex = 1; pageIndex < targetIni.getMetaInfo().getnPages(); pageIndex++) {
-                                                    final int pageIdentifier = targetIni.getMetaInfo().getPageIdentifier(pageIndex);
-                                                    final int pageSize = targetIni.getMetaInfo().getPageSize(pageIndex);
-                                                    final byte[] content = bp.readFromPage(pageIdentifier, 0, pageSize);
-                                                    if (content == null) {
-                                                        cb.logLine(String.format(
-                                                            "WARNING: failed to read calibration page 0x%04X - its fields are not loaded",
-                                                            pageIdentifier));
-                                                        continue;
-                                                    }
-                                                    targetPages.put(pageIdentifier, new ConfigurationImageWithMeta(
-                                                        new ConfigurationImageMetaVersion0_0(pageSize, targetIni.getSignature()),
-                                                        content));
-                                                }
-                                                CalibrationsHelper.MergeResult merge = mergeLoadedTune(
-                                                    result.msq, result.ini, targetIni, targetPages, cb);
-                                                if (merge.mergedCalibrations.isPresent()) {
-                                                    mergedRef.set(merge.mergedCalibrations.get());
-                                                    newImageRef.set(merge.mergedCalibrations.get().getImage().getConfigurationImage());
-                                                } else {
-                                                    newImageRef.set(base);
-                                                }
-                                            } catch (Exception ex) {
-                                                log.error("Failed to merge tune onto ECU pages", ex);
-                                                cb.logLine("WARNING: failed to read/merge ECU calibration pages: " + ex);
-                                                newImageRef.set(base);
-                                            } finally {
-                                                latch.countDown();
-                                            }
-                                        });
-                                        latch.await();
-                                        newImage = newImageRef.get();
-                                        mergedCalibrations = mergedRef.get();
-                                    }
+                                    ConfigurationImage newImage = bp == null
+                                        ? result.image
+                                        : applyLoadedTune(result.msq, result.ini, base, targetIni, cb);
 
                                     if (bp != null) {
                                         cb.logLine("Uploading and burning to ECU...");
-                                        if (mergedCalibrations != null) {
-                                            // multi-page upload: page 0 via TS chunk protocol,
-                                            // secondary pages via write + verify + burn per page
-                                            if (!CalibrationsUpdater.INSTANCE.updateCalibrations(
-                                                bp, uiContext.getLinkManager(), mergedCalibrations, cb)) {
-                                                cb.error();
-                                            }
-                                        } else {
-                                            // no fields changed: keep the legacy single-image upload
-                                            CountDownLatch latch = new CountDownLatch(1);
-                                            uiContext.getLinkManager().submit(() -> {
-                                                try {
-                                                    bp.uploadChanges(newImage);
-                                                } finally {
-                                                    latch.countDown();
-                                                }
-                                            });
-                                            latch.await();
+                                        Future<?> upload = uiContext.getLinkManager().submit(
+                                            () -> bp.uploadChanges(newImage));
+                                        try {
+                                            upload.get();
+                                        } catch (InterruptedException ex) {
+                                            Thread.currentThread().interrupt();
+                                            throw ex;
                                         }
                                     }
 
                                     final boolean loadedWhileDisconnected = (bp == null);
                                     SwingUtilities.invokeAndWait(() -> {
                                         sessionImage.set(newImage);
-                                        // A load-tune rewrites the secondary TS pages, so drop the
-                                        // dialog widget's cached copies - they get re-read on demand.
-                                        right.clearSecondaryImages();
                                         // [tag:offline_tune] Loading a tune with no ECU attached is an offline session.
                                         if (loadedWhileDisconnected) {
+                                            uiContext.setIniFileModelForOffline(targetIni);
                                             uiContext.setOfflineMode(true);
+                                            resetTuneFileBaseline(newImage);
+                                            uiContext.setTuneFilePath(path);
+                                        } else {
+                                            // A merge can retain ECU values omitted by the input file.
+                                            uiContext.setTuneFilePath(null);
                                         }
-                                        uiContext.setTuneFilePath(path);
                                         String key = currentKey.get();
                                         right.update(key, targetIni, newImage);
                                         // Adopt the loaded tune as baseline (enables discard + refreshes state label).
@@ -489,30 +691,80 @@ public class TuningToolbarWidget {
         };
     }
 
-    /**
-     * Merges the tune onto the given target pages (page 0 = main image, other entries = secondary
-     * TS pages as read from the ECU) through the standard tune-migration pipeline. Secondary fields
-     * are NOT ignored here: pages that received at least one migrated field are marked in the
-     * result's pagesToWrite for upload + burn.
-     */
-    static CalibrationsHelper.MergeResult mergeLoadedTune(
-        Msq tune,
-        IniFileModel sourceIni,
-        IniFileModel targetIni,
-        Map<Integer, ConfigurationImageWithMeta> targetPages,
-        UpdateOperationCallbacks callbacks
-    ) {
-        return CalibrationsHelper.mergeCalibrationsWithPartialFailure(
-            sourceIni,
-            tune,
-            new CalibrationsInfo(targetIni, targetPages, Collections.emptySet()),
-            callbacks,
-            Collections.emptySet());
+    static ConfigurationImage applyLoadedTune(Msq tune, IniFileModel sourceIni,
+                                               ConfigurationImage base, IniFileModel targetIni,
+                                               UpdateOperationCallbacks callbacks) {
+        if (sourceIni == null) {
+            if (tune.getVersionInfo() == null
+                    || !Objects.equals(tune.getVersionInfo().getSignature(), targetIni.getSignature())) {
+                callbacks.logLine("Cannot import tune without its source INI because its signature differs "
+                    + "from the destination ECU.");
+                return base;
+            }
+            return applySameSignatureTune(tune, base, targetIni, callbacks);
+        }
+        Set<String> secondaryFields = new HashSet<>(sourceIni.getSecondaryIniFields().keySet());
+        secondaryFields.addAll(targetIni.getSecondaryIniFields().keySet());
+
+        CalibrationsInfo target = new CalibrationsInfo(
+            targetIni, ConfigurationImageWithMeta.valueOf(targetIni, base));
+        CalibrationsHelper.MergeResult result = CalibrationsHelper.mergeCalibrationsWithPartialFailure(
+            sourceIni, tune, target, callbacks, secondaryFields);
+
+        return result.mergedCalibrations
+            .map(calibrations -> calibrations.getImage().getConfigurationImage())
+            .orElse(base);
+    }
+
+    private static ConfigurationImage applySameSignatureTune(Msq tune, ConfigurationImage base,
+                                                              IniFileModel targetIni,
+                                                              UpdateOperationCallbacks callbacks) {
+        ConfigurationImage result = base.clone();
+        Page page = tune.findPage();
+        if (page == null) {
+            callbacks.logLine("Tune has no values to import.");
+            return result;
+        }
+        Map<String, IniField> targetFields = targetIni.getAllIniFields();
+        Set<String> secondaryFields = targetIni.getSecondaryIniFields().keySet();
+        for (Constant constant : page.constant) {
+            String name = constant.getName();
+            if (name.startsWith("UNALLOCATED_SPACE")) {
+                continue;
+            }
+            if (secondaryFields.contains(name)) {
+                callbacks.logLine("Skipped " + name + ": secondary calibration.");
+                continue;
+            }
+            IniField field = targetFields.get(name);
+            if (field == null) {
+                callbacks.logLine("Skipped " + name + ": not available.");
+                continue;
+            }
+            try {
+                ConfigurationImage candidate = result.clone();
+                TuneLoadPreparation.applyTuneConstant(constant, field, candidate);
+                result = candidate;
+            } catch (RuntimeException e) {
+                String reason = e instanceof IllegalArgumentException ? e.getMessage() : null;
+                if (!"unknown pin".equals(reason) && !"pin is not available".equals(reason)
+                        && !"pin label is ambiguous".equals(reason) && !"value is out of range".equals(reason)
+                        && !"table size does not match".equals(reason) && !"units do not match".equals(reason)
+                        && !"invalid value".equals(reason)) {
+                    reason = "invalid value";
+                }
+                callbacks.logLine("Skipped " + name + ": " + reason + ".");
+            }
+        }
+        return result;
     }
 
     public void setFirmwareUpdateInProgress(boolean inProgress) {
         firmwareUpdateInProgress = inProgress;
-        loadTuneAction.setEnabled(!inProgress);
+        if (inProgress) {
+            uploadTimer.stop();
+        }
+        loadTuneAction.setEnabled(!inProgress && !burnInProgress);
     }
 
     private void buildSaveTuneAction(UIContext uiContext,
@@ -530,6 +782,115 @@ public class TuningToolbarWidget {
                 saveTuneAsAndThen(right, null);
             }
         };
+        createRestorePointAction = new AbstractAction(LoadTuneHelper.CREATE_RESTORE_POINT_TEXT) {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (firmwareUpdateInProgress) {
+                    return;
+                }
+                String note = askRestorePointNote();
+                if (note != null) {
+                    createRestorePoint(right, note);
+                }
+            }
+        };
+        createRestorePointAction.putValue(Action.SHORT_DESCRIPTION,
+            "Keep the tune open now, unburned changes too, to come back to later");
+    }
+
+    /** The note for a restore point made by hand: "" for none, null when cancelled. */
+    private String askRestorePointNote() {
+        JTextField note = new JTextField(28);
+        JLabel noteLabel = new JLabel("Note (optional)");
+        noteLabel.setLabelFor(note);
+        JLabel hint = new JLabel("Saves the tune open now, including unburned changes.");
+        hint.setForeground(TuningStyle.muted());
+        JPanel form = new JPanel(new GridLayout(0, 1, 0, 6));
+        form.add(noteLabel);
+        form.add(note);
+        form.add(hint);
+        int choice = JOptionPane.showOptionDialog(getDialogParent(), form, "Create restore point",
+            JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE, null, new Object[]{"Create", "Cancel"}, "Create");
+        return choice == 0 ? note.getText() : null;
+    }
+
+    /**
+     * [tag:restore_points] Keeps the tune open now, unburned changes included, as a restore point with a note. Made
+     * by hand, it is saved even when the newest point holds the same tune. Says so in the toolbar when done.
+     */
+    void createRestorePoint(CalibrationDialogWidget right, String note) {
+        IniFileModel ini = uiContext.iniFileState.getIniFileModel();
+        BinaryProtocol bp = uiContext.getBinaryProtocol();
+        ConfigurationImage image = imageToSave(
+            right.getWorkingImage(),
+            sessionImage.get(),
+            bp == null ? null : bp.getControllerConfiguration(),
+            baselineImage
+        );
+        if (ini == null || image == null) {
+            errorHandler.accept("No tune open to keep as a restore point");
+            return;
+        }
+        ConfigurationImage copy = image.clone();
+        RestorePointStore store = restorePoints;
+        fileWork.execute(() -> {
+            try {
+                RestorePointStore.RestorePoint point = store.saveAlways(MsqFactory.valueOf(copy, ini),
+                    RestorePointStore.Reason.MANUAL, note);
+                log.info("Restore point " + point.file);
+                SwingUtilities.invokeLater(() -> showNote("Restore point created"));
+            } catch (IOException | RuntimeException ex) {
+                log.error("Failed to create restore point", ex);
+                SwingUtilities.invokeLater(() -> errorHandler.accept("Failed to create restore point: " + ex.getMessage()));
+            }
+        });
+    }
+
+    /** A short message in place of the toolbar state for a few seconds, e.g. "Restore point created". */
+    public void showNote(String text) {
+        showNote(text, null, null);
+    }
+
+    /**
+     * A note with a link after it, e.g. "Burned. Previous tune kept as a restore point · Restore points": a click
+     * on the label (here or on its Gauges mirror) runs {@code action} while the note shows.
+     */
+    public void showNote(String text, String linkText, Runnable action) {
+        noteAction = action;
+        stateLabel.setCursor(action == null ? Cursor.getDefaultCursor() : Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        stateLabel.setToolTipText(action == null ? null : "Open " + linkText);
+        stateLabel.setForeground(TuningStyle.muted());
+        stateLabel.setText(action == null ? text : noteHtml(text, linkText));
+        noteTimer.restart();
+    }
+
+    static String noteHtml(String text, String linkText) {
+        Color link = UIManager.getColor("Component.linkColor");
+        String color = link == null ? "#1d4ed8" : String.format("#%06x", link.getRGB() & 0xffffff);
+        return "<html>" + escapeHtml(text) + " · <u><font color=\"" + color + "\">" + escapeHtml(linkText)
+            + "</font></u></html>";
+    }
+
+    private static String escapeHtml(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    /** What the Burn note's link opens: the Restore Points window. */
+    public void setShowRestorePoints(Runnable showRestorePoints) {
+        this.showRestorePoints = showRestorePoints;
+    }
+
+    /** The note's link for tests: what a click on the label would run, or null. */
+    Runnable getNoteActionForTests() {
+        return noteAction;
+    }
+
+    public Action getCreateRestorePointAction() {
+        return createRestorePointAction;
+    }
+
+    void setFileWorkForTests(java.util.concurrent.Executor fileWork) {
+        this.fileWork = fileWork;
     }
 
     /** Saves to the current tune file without asking; asks for a file when there is none yet. */
@@ -563,7 +924,7 @@ public class TuningToolbarWidget {
             saveTuneChooser.setSelectedFile(null);
             TuneFileFolder.openIn(saveTuneChooser);
         }
-        if (saveTuneChooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) {
+        if (saveTuneChooser.showSaveDialog(getDialogParent()) != JFileChooser.APPROVE_OPTION) {
             return;
         }
         File selected = saveTuneChooser.getSelectedFile();
@@ -574,7 +935,7 @@ public class TuningToolbarWidget {
         }
         // JFileChooser does not ask before replacing a file; the current file is replaced by plain Save anyway
         if (new File(path).exists() && !new File(path).equals(current == null ? null : new File(current))
-                && JOptionPane.showConfirmDialog(null, new File(path).getName() + " already exists. Replace it?",
+                && JOptionPane.showConfirmDialog(getDialogParent(), new File(path).getName() + " already exists. Replace it?",
                 LoadTuneHelper.SAVE_TUNE_AS_TEXT, JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE)
                 != JOptionPane.YES_OPTION) {
             return;
@@ -599,21 +960,83 @@ public class TuningToolbarWidget {
     }
 
     private void saveTuneToPathAndThen(IniFileModel ini, ConfigurationImage image, String path, Runnable onSuccess) {
-        final String finalPath = path;
-        final ConfigurationImage finalImage = image;
+        if (saveInProgress) {
+            return;
+        }
+        saveInProgress = true;
+        ConfigurationImage snapshot = image.clone();
+        long connection = connectionGeneration;
+        long edit = editGeneration;
         new Thread(() -> {
             try {
-                MsqFactory.valueOf(finalImage, ini).writeXmlFile(finalPath);
+                Path destination = Paths.get(path).toAbsolutePath();
+                Path temporary = Files.createTempFile(destination.getParent(), ".tune-", ".msq");
+                try {
+                    MsqFactory.valueOf(snapshot, ini).writeXmlFile(temporary.toString());
+                    try {
+                        Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                    } catch (AtomicMoveNotSupportedException ex) {
+                        Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                } finally {
+                    Files.deleteIfExists(temporary);
+                }
                 SwingUtilities.invokeLater(() -> {
-                    uiContext.setTuneFilePath(finalPath);
-                    if (onSuccess != null) {
+                    saveInProgress = false;
+                    if (connection != connectionGeneration || uiContext.iniFileState.getIniFileModel() != ini) {
+                        return;
+                    }
+                    resetTuneFileBaseline(snapshot);
+                    uiContext.setTuneFilePath(path);
+                    if (onSuccess != null && edit == editGeneration) {
                         onSuccess.run();
                     }
                 });
             } catch (Exception ex) {
-                SwingUtilities.invokeLater(() -> errorHandler.accept("Failed to save tune: " + ex.getMessage()));
+                SwingUtilities.invokeLater(() -> {
+                    saveInProgress = false;
+                    errorHandler.accept("Failed to save tune: " + ex.getMessage());
+                });
             }
         }, "save-tune").start();
+    }
+
+    /**
+     * [tag:restore_points] Keeps the tune about to be replaced as a restore point. Never throws: a point that cannot
+     * be made is logged and the Burn or Load goes on.
+     */
+    static boolean saveRestorePoint(RestorePointStore store, ConfigurationImage image, IniFileModel ini,
+                                    RestorePointStore.Reason reason) {
+        return saveRestorePoint(store, image, ini, reason, null);
+    }
+
+    /**
+     * @param vehicleName the car the point belongs to, when not the one named in {@code image}: before a Burn, the
+     *                    tune being burned names it
+     */
+    static boolean saveRestorePoint(RestorePointStore store, ConfigurationImage image, IniFileModel ini,
+                                    RestorePointStore.Reason reason, String vehicleName) {
+        if (store == null || image == null || ini == null) {
+            return false;
+        }
+        try {
+            Msq tune = MsqFactory.valueOf(image, ini);
+            // empty when the newest point already holds this tune: it is kept all the same
+            (vehicleName == null ? store.save(tune, reason, null) : store.save(tune, vehicleName, reason, null))
+                .ifPresent(point -> log.info("Restore point " + point.file));
+            return true;
+        } catch (IOException | RuntimeException e) {
+            log.error("Failed to make a restore point (" + reason.label + "): " + e, e);
+            return false;
+        }
+    }
+
+    public RestorePointStore getRestorePointStore() {
+        return restorePoints;
+    }
+
+    public void setRestorePointStoreForTests(RestorePointStore store) {
+        restorePoints = store;
     }
 
     static ConfigurationImage imageToSave(ConfigurationImage workingImage,
@@ -659,6 +1082,16 @@ public class TuningToolbarWidget {
         return !java.util.Arrays.equals(current.getContent(), baselineImage.getContent());
     }
 
+    /** The last file snapshot is independent of the image acknowledged by an ECU Burn. */
+    public void resetTuneFileBaseline(ConfigurationImage image) {
+        savedFileBaseline = image == null ? null : image.clone();
+    }
+
+    boolean hasUnsavedFileChanges(ConfigurationImage current) {
+        return current != null && (savedFileBaseline == null || current.getByteOrder() != savedFileBaseline.getByteOrder()
+            || !java.util.Arrays.equals(current.getContent(), savedFileBaseline.getContent()));
+    }
+
     /** @return the loaded baseline image (pre-edit), or null if none loaded. */
     public ConfigurationImage getBaselineImage() {
         return baselineImage;
@@ -666,9 +1099,15 @@ public class TuningToolbarWidget {
 
     /** Sets the baseline image for discard and enables the discard button. */
     public void setBaselineImage(ConfigurationImage image) {
-        this.baselineImage = image;
-        discardButton.setEnabled(image != null);
+        this.baselineImage = image == null ? null : image.clone();
+        discardButton.setEnabled(!burnInProgress && image != null);
         refreshState();
+        onBaselineChanged.run();
+    }
+
+    /** [tag:unburned_marks] Called after every burn, load or reconnect replaces the baseline. */
+    public void setOnBaselineChanged(Runnable listener) {
+        onBaselineChanged = listener == null ? () -> { } : listener;
     }
 
     private static @NotNull JFileChooser createMsqFileChooser() {
@@ -682,15 +1121,24 @@ public class TuningToolbarWidget {
         return panel;
     }
 
+    /** File menu actions can run before the lazy Tuning tab is attached to the console. */
+    public void setDialogOwner(Window owner) {
+        dialogOwner = owner;
+    }
+
+    private Component getDialogParent() {
+        return dialogOwner != null ? dialogOwner : panel;
+    }
+
     /**
      * Must be called on every edit event (from {@code right.setOnConfigChange}).
-     * Captures the pre-edit baseline for undo and restarts the undo debounce timer.
-     * Nothing is written to the ECU here - the session image is local until the user
-     * presses the Burn button.
+     * Captures the pre-edit baseline for undo and restarts the debounce + upload timers.
      */
     public void onEdit(ConfigurationImage previousSessionImage) {
+        editGeneration++;
         undoBaseline.compareAndSet(null, previousSessionImage);
         undoCommitTimer.restart();
+        uploadTimer.restart();
         refreshState();
     }
 
@@ -726,7 +1174,9 @@ public class TuningToolbarWidget {
      * [tag:offline_tune] Preserves baselineImage so discard still works in offline mode.
      */
     public void onDisconnect() {
+        connectionGeneration++;
         undoCommitTimer.stop();
+        uploadTimer.stop();
         undoStack.clear();
         redoStack.clear();
         undoBaseline.set(null);
@@ -734,6 +1184,8 @@ public class TuningToolbarWidget {
         redoButton.setEnabled(false);
         // Disable burn button when ECU disconnects
         burnButton.setEnabled(false);
+        discardButton.setEnabled(!burnInProgress && baselineImage != null);
+        loadTuneAction.setEnabled(!firmwareUpdateInProgress && !burnInProgress);
         refreshState();
     }
 }

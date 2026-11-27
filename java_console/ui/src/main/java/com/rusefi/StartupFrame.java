@@ -5,6 +5,7 @@ import com.rusefi.core.OsUtil;
 import com.devexperts.logging.Logging;
 import com.opensr5.ConfigurationImage;
 import com.opensr5.ini.IniFileModel;
+import com.opensr5.ini.IniLocator;
 import com.opensr5.ini.PrimeTunerStudioCache;
 import com.rusefi.autoupdate.Autoupdate;
 import com.rusefi.binaryprotocol.BinaryProtocol;
@@ -22,7 +23,9 @@ import com.rusefi.tools.TunerStudioHelper;
 import com.rusefi.ui.BasicLogoHelper;
 import com.rusefi.ui.LogoHelper;
 import com.rusefi.ui.UIContext;
+import com.rusefi.ui.console.AppearanceMenu;
 import com.rusefi.ui.plugins.StartupTabProvider;
+import com.rusefi.ui.logview.LogViewerHost;
 import com.rusefi.ui.wizard.WizardCatalog;
 import com.rusefi.ui.wizard.WizardContainer;
 import com.rusefi.ui.wizard.WizardStep;
@@ -36,13 +39,19 @@ import com.rusefi.maintenance.jobs.ImportTuneJob;
 import com.rusefi.maintenance.jobs.OpenBltAutoJob;
 import com.rusefi.maintenance.jobs.OpenBltSwitchJob;
 import com.rusefi.ui.basic.StartupUpdateActions;
+import com.rusefi.ui.basic.SoftwareUpdateCoordinator;
+import com.rusefi.ui.basic.FirmwareBranchSwitchController;
 import com.rusefi.ui.basic.StartupFirmwareOperationLifecycle;
 import com.rusefi.ui.basic.SingleAsyncJobExecutor;
 import com.rusefi.ui.basic.StatusPanelWithProgressBar;
+import com.rusefi.ui.basic.FirmwareUpdateCard;
 import com.rusefi.ui.basic.TuneManagementTab;
 import com.rusefi.ui.basic.UpdateFirmwareResult;
 import com.rusefi.ui.widgets.StatusPanel;
+import com.rusefi.ui.widgets.JoinedButtons;
+import com.rusefi.ui.widgets.ToolbarStrip;
 import com.rusefi.ui.widgets.ToolButtons;
+import com.rusefi.ui.widgets.CommandIcon;
 import net.miginfocom.swing.MigLayout;
 import org.jetbrains.annotations.NotNull;
 
@@ -58,16 +67,18 @@ import javax.swing.border.TitledBorder;
 import java.awt.*;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.*;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceLoader;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -106,6 +117,7 @@ public class StartupFrame {
     // instead of holding on the large scanning animation forever (#9715). Generous enough to cover a
     // typical scan -> auto-connect on a slow machine so the controls never flash before auto-connect.
     private static final int REVEAL_CONTROLS_DELAY_MS = 4000;
+    private static final int INI_LOOKUP_INDICATOR_DELAY_MS = 175;
 
     private final JFrame frame;
     /**
@@ -157,8 +169,10 @@ public class StartupFrame {
     private final JLabel dfuErrorMessage = new JLabel(
         "Failed to check for DFU devices. Try 'Run as Administrator'");
     private boolean hasSeenEcuOrSimulator = false;
+    private boolean iniSearchPending;
     private final StatusAnimation status;
     private final JButton connectButton = new JButton("Connect");
+    private final JButton openLogButton = new JButton("Open data log…");
     private ProgramSelector selector;
     private boolean firstTimeAutoConnect = true;
 
@@ -173,18 +187,25 @@ public class StartupFrame {
     private JTabbedPane outerTabs;
 
     private final UIContext uiContext;
-    private final CompletableFuture<Autoupdate.UpdateOutcome> softwareUpdateOutcome;
+    private final File initialLog;
+    private final SoftwareUpdateCoordinator softwareUpdateCoordinator;
+    private LogViewerHost logViewer;
     private final JPanel rootContent = new JPanel(new CardLayout());
     private UnsupportedEcuCardHost unsupportedEcuHost;
     private final JPanel rollbackPicker = new JPanel(new BorderLayout());
     // The large "scanning" card shown first (#9715); its status line is updated to "Connecting to X…"
     // if a single-ECU auto-connect fires before the controls are revealed.
     private JLabel scanningStatusLabel;
+    private JLabel iniSearchStatusLabel;
+    private JPanel iniSearchProgressArea;
+    private JProgressBar iniSearchProgressBar;
+    private IniLookupProgressDisplay iniLookupProgressDisplay;
     private Timer revealControlsTimer;
     private boolean controlsRevealed = false;
     private WizardContainer wizardContainer;
     private PortResult autoConnectedPort;
     private Thread autoConnectThread;
+    private long splashConnectAttemptGeneration;
     // [tag:offline_tune] True once an offline-tune console has been opened on the shared uiContext. The
     // splash window is gone but the port scanner stays alive so a plugged-in ECU still auto-connects —
     // and the splash must NOT open a second console when that happens (the offline console transitions
@@ -197,10 +218,16 @@ public class StartupFrame {
     private PortResult postLiveConnectionJobPort;
 
     public StartupFrame(ConnectivityContext connectivityContext, UIContext uiContext,
-                        CompletableFuture<Autoupdate.UpdateOutcome> softwareUpdateOutcome) {
+                        SoftwareUpdateCoordinator softwareUpdateCoordinator) {
+        this(connectivityContext, uiContext, softwareUpdateCoordinator, null);
+    }
+
+    StartupFrame(ConnectivityContext connectivityContext, UIContext uiContext,
+                 SoftwareUpdateCoordinator softwareUpdateCoordinator, File initialLog) {
         this.connectivityContext = connectivityContext;
         this.uiContext = uiContext;
-        this.softwareUpdateOutcome = softwareUpdateOutcome;
+        this.initialLog = initialLog;
+        this.softwareUpdateCoordinator = softwareUpdateCoordinator;
         // Firmware-update and tune operations open the serial port themselves via a fresh
         // LinkManager. If our splash auto-connect is holding the same port, they'd deadlock on
         // "Connecting...". Release it only after preparation is accepted and before active work.
@@ -216,16 +243,20 @@ public class StartupFrame {
         status = new StatusAnimation(new StatusAnimation.StatusConsumer() {
             @Override
             public void onStatus(String niceStatus) {
-                noPortsMessage.setText(niceStatus);
+                if (!iniSearchPending) {
+                    noPortsMessage.setText(niceStatus);
+                }
             }
         }, SCANNING_PORTS);
 
         frame = FrameHelper.createFrame(title).getFrame();
+        frame.setJMenuBar(createStartupMenuBar(frame));
         frame.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosing(WindowEvent ev) {
                 if (!isFirmwareOperationInProgress()) {
-                    frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+                    frame.setDefaultCloseOperation(logViewer == null || logViewer.confirmExit()
+                        ? JFrame.EXIT_ON_CLOSE : JFrame.DO_NOTHING_ON_CLOSE);
                     return;
                 }
                 int choice = JOptionPane.showConfirmDialog(
@@ -236,6 +267,7 @@ public class StartupFrame {
                     JOptionPane.WARNING_MESSAGE
                 );
                 frame.setDefaultCloseOperation(choice == JOptionPane.YES_OPTION
+                    && (logViewer == null || logViewer.confirmExit())
                     ? JFrame.EXIT_ON_CLOSE
                     : JFrame.DO_NOTHING_ON_CLOSE);
             }
@@ -254,11 +286,15 @@ public class StartupFrame {
             }
         });
         new NamedThreadFactory("ecuDef primer").newThread(PrimeTunerStudioCache::primeWithLocalFile).start();
-        softwareUpdateOutcome.thenAccept(outcome -> {
-            if (outcome == Autoupdate.UpdateOutcome.UPDATED) {
-                SwingUtilities.invokeLater(this::restartConsole);
-            }
-        });
+    }
+
+    /** Application-level settings that must remain available before an ECU is connected. */
+    static JMenuBar createStartupMenuBar(Component parent) {
+        JMenuBar menuBar = new JMenuBar();
+        JMenu fileMenu = new JMenu("File");
+        fileMenu.add(AppearanceMenu.create(parent));
+        menuBar.add(fileMenu);
+        return menuBar;
     }
 
     public void showUi() {
@@ -380,6 +416,7 @@ public class StartupFrame {
 
         selector = new ProgramSelector(connectivityContext, portsComboBox.getComboPorts(),
             this::showFullScreenPanel, this::closeFullScreenPanel);
+        selector.setLinkManager(uiContext.getLinkManager());
         selector.setJobExecutor(asyncJobExecutor);
 
         JButton openTunerStudio = new JButton("Open TunerStudio");
@@ -391,6 +428,9 @@ public class StartupFrame {
         });
 
         connectivityContext.getPortScanner().addListener(currentHardware -> SwingUtilities.invokeLater(() -> {
+            if (currentHardware == connectivityContext.getCurrentHardware()) {
+                ManualIniFilePicker.hardwareUpdated(currentHardware);
+            }
             // [tag:better_ux_for_flashing]: after a normal handoff the live console (DeviceSessionManager) owns device state —
             // the scanner stays alive but this splash listener must stop mutating the repurposed splash
             // widgets. The offline-tune path (isProceeding && offlineConsoleOpen) still needs the branch below.
@@ -485,21 +525,19 @@ public class StartupFrame {
         };
         BinaryProtocol.iniFileProvider.setStatusConsumer(firmwareStatusPanel);
         startupUpdateActions = new StartupUpdateActions(connectivityContext, firmwareStatusPanel,
-            asyncJobExecutor, ecuPortToUse, softwareUpdateOutcome,
-            this::showFullScreenPanel, this::closeFullScreenPanel);
+            asyncJobExecutor, ecuPortToUse, softwareUpdateCoordinator,
+            this::showFullScreenPanel, this::closeFullScreenPanel, () -> frame,
+            this::restartApplication);
+        // [tag:update_restart_prompt] once handed over, the main console asks instead and restarts its own way
+        startupUpdateActions.setRestartPromptAllowed(() -> !isProceeding);
         startupUpdateActions.configureFirmwareSelector(selector);
 
-        JPanel firmwareTopPanel = new JPanel(new BorderLayout(0, 0));
-        firmwareTopPanel.add(selector.getControl(), BorderLayout.NORTH);
-        JPanel updateButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
-        updateButtons.add(startupUpdateActions.getUpdateSoftwareStatus());
-        updateButtons.add(startupUpdateActions.getRollbackFirmwareButton());
-        firmwareTopPanel.add(updateButtons, BorderLayout.CENTER);
-        firmwareTopPanel.add(startupUpdateActions.getMigrateSettings(), BorderLayout.SOUTH);
-
-        JPanel firmwareTabPanel = new JPanel(new BorderLayout(0, 0));
-        firmwareTabPanel.add(firmwareTopPanel, BorderLayout.NORTH);
-        firmwareTabPanel.add(firmwareStatusPanel.getContent(), BorderLayout.CENTER);
+        JPanel firmwareTabPanel = new JPanel(new BorderLayout());
+        JPanel firmwareViews = FirmwareUpdateCard.createFirmwareTabContent(
+            FirmwareUpdateCard.inResponsiveViewport(
+                createFirmwareUpdateCard(startupUpdateActions, selector, firmwareStatusPanel)),
+            selector, outerTabs, firmwareTabPanel);
+        firmwareTabPanel.add(firmwareViews, BorderLayout.CENTER);
         outerTabs.addTab("Update ECU firmware", firmwareTabPanel);
         final TuneManagementTab tuneManagementTab = new TuneManagementTab(
             connectivityContext,
@@ -512,10 +550,17 @@ public class StartupFrame {
         );
         outerTabs.addTab("Manage Tunes", tuneManagementTab.getContent());
         outerTabs.addTab("Connect", connectTabScroll);
+        logViewer = new LogViewerHost(getConfig().getRoot().getChild("log_viewer"));
+        logViewer.setConfigSaver(() -> getConfig().save());
+        installLogViewerEntry(outerTabs, logViewer, openLogButton, logViewer::chooseAndOpen);
         addCustomTabs(outerTabs, uiContext);
+        ManualIniFilePicker.registerStartupHostWithLookupProgress(frame.getRootPane(), outerTabs, connectTabScroll,
+            this::revealControls, this::updateIniLookupProgress, this::ownsIniRecoveryPort,
+            connectivityContext::getCurrentHardware);
 
         int savedTabIndex = getConfig().getRoot().getIntProperty(STARTUP_TAB_INDEX, 0);
         outerTabs.setSelectedIndex(Math.min(savedTabIndex, outerTabs.getTabCount() - 1));
+        openInitialLog(outerTabs, logViewer, logViewer::open, initialLog);
 
         connectivityContext.getPortScanner().addListener(currentHardware -> SwingUtilities.invokeLater(() -> {
             // [tag:better_ux_for_flashing]: stop updating splash firmware-tab widgets once the live console has taken over.
@@ -530,7 +575,14 @@ public class StartupFrame {
         tuneManagementTab.onHardwareUpdated(connectivityContext.getCurrentHardware());
 
         wizardContainer = new WizardContainer(uiContext, /*compact=*/true);
-        rootContent.add(outerTabs, CARD_STARTUP);
+        JPanel startupContent = new JPanel(new BorderLayout());
+        JPanel applicationUpdateOffer = startupUpdateActions.getSoftwareUpdateOffer();
+        startupContent.add(applicationUpdateOffer, BorderLayout.NORTH);
+        JPanel startupTabs = new JPanel(new BorderLayout());
+        startupTabs.add(iniSearchProgressArea, BorderLayout.NORTH);
+        startupTabs.add(outerTabs, BorderLayout.CENTER);
+        startupContent.add(startupTabs, BorderLayout.CENTER);
+        rootContent.add(startupContent, CARD_STARTUP);
         rootContent.add(wizardContainer, CARD_WIZARD);
         rootContent.add(rollbackPicker, CARD_ROLLBACK);
         rootContent.add(createScanningPanel(), CARD_SCANNING);
@@ -554,13 +606,128 @@ public class StartupFrame {
         log.info("setVisible");
         frame.setVisible(true);
 
-        startRevealControlsTimer();
+        ConsoleUI.setForwardedLogOpener(file -> {
+            openInitialLog(outerTabs, logViewer, logViewer::open, file);
+            revealControls();
+            ConsoleUI.raiseFrame(frame);
+        });
+
+        if (initialLog != null) {
+            revealControls();
+        } else {
+            startRevealControlsTimer();
+        }
 
         KeyListener hwTestEasterEgg = functionalTestEasterEgg();
 
         for (Component component : getAllComponents(frame)) {
             component.addKeyListener(hwTestEasterEgg);
         }
+    }
+
+    static JPanel createFirmwareTopPanel(StartupUpdateActions startupUpdateActions, ProgramSelector selector) {
+        selector.useProminentCardStyle(CommandIcon.UPLOAD);
+        JPanel firmwareTopPanel = new JPanel();
+        firmwareTopPanel.setLayout(new BoxLayout(firmwareTopPanel, BoxLayout.Y_AXIS));
+        firmwareTopPanel.setOpaque(false);
+        firmwareTopPanel.setAlignmentX(Component.LEFT_ALIGNMENT);
+        firmwareTopPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        JComponent firmwareSummary = startupUpdateActions.getFirmwareSummary();
+        firmwareSummary.setAlignmentX(Component.LEFT_ALIGNMENT);
+        firmwareTopPanel.add(firmwareSummary);
+        firmwareTopPanel.add(Box.createVerticalStrut(24));
+        JLabel applicationStatus = startupUpdateActions.getUpdateSoftwareStatus();
+        applicationStatus.setToolTipText("Application update status; this does not describe ECU firmware.");
+        JPanel applicationButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        applicationButtons.setOpaque(false);
+        applicationButtons.add(startupUpdateActions.getUpdateLaterButton());
+        applicationButtons.add(startupUpdateActions.getUpdateSoftwareButton());
+        JPanel applicationUpdateRow = new JPanel(new BorderLayout(12, 0));
+        applicationUpdateRow.setOpaque(false);
+        applicationUpdateRow.add(applicationStatus, BorderLayout.CENTER);
+        applicationUpdateRow.add(applicationButtons, BorderLayout.EAST);
+        applicationUpdateRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+        applicationUpdateRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        Runnable refreshApplicationRow = () -> applicationUpdateRow.setVisible(
+            applicationStatus.isVisible()
+                || startupUpdateActions.getUpdateLaterButton().isVisible()
+                || startupUpdateActions.getUpdateSoftwareButton().isVisible());
+        for (JComponent component : new JComponent[]{applicationStatus,
+            startupUpdateActions.getUpdateLaterButton(), startupUpdateActions.getUpdateSoftwareButton()}) {
+            addVisibilityListener(component, refreshApplicationRow);
+        }
+        refreshApplicationRow.run();
+        firmwareTopPanel.add(applicationUpdateRow);
+
+        JLabel firmwareOptionsLabel = new JLabel("Firmware options:");
+        JPanel firmwareActions = stackControls(firmwareOptionsLabel,
+            startupUpdateActions.getRollbackFirmwareButton());
+        firmwareActions.setAlignmentX(Component.LEFT_ALIGNMENT);
+        firmwareActions.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        Runnable refreshFirmwareActions = () -> {
+            boolean visible = startupUpdateActions.getRollbackFirmwareButton().isVisible();
+            firmwareOptionsLabel.setVisible(visible);
+            firmwareActions.setVisible(visible);
+        };
+        refreshFirmwareActions.run();
+        addVisibilityListener(startupUpdateActions.getRollbackFirmwareButton(), refreshFirmwareActions);
+        Component sectionGap = Box.createVerticalStrut(8);
+        Runnable refreshSectionGap = () ->
+            sectionGap.setVisible(applicationUpdateRow.isVisible() && firmwareActions.isVisible());
+        addVisibilityListener(applicationUpdateRow, refreshSectionGap);
+        addVisibilityListener(firmwareActions, refreshSectionGap);
+        refreshSectionGap.run();
+        firmwareTopPanel.add(sectionGap);
+        firmwareTopPanel.add(firmwareActions);
+        return firmwareTopPanel;
+    }
+
+    static FirmwareUpdateCard createFirmwareUpdateCard(StartupUpdateActions actions, ProgramSelector selector,
+                                                        StatusPanelWithProgressBar statusPanel) {
+        FirmwareUpdateCard card = FirmwareUpdateCard.create("ECU firmware");
+        card.add(createFirmwareTopPanel(actions, selector));
+        card.add(Box.createVerticalStrut(28));
+        JButton copyLog = new JButton(DevicePane.COPY_LOG);
+        copyLog.setToolTipText("Copy the whole log, e.g. to paste into a support request");
+        copyLog.addActionListener(e -> statusPanel.copyLogToClipboard());
+        JPanel activity = new JPanel(new BorderLayout(0, 10));
+        activity.setOpaque(false);
+        activity.add(ToolbarStrip.header(DevicePane.ACTIVITY, new JoinedButtons(copyLog)), BorderLayout.NORTH);
+        activity.add(statusPanel.getContent(), BorderLayout.CENTER);
+        statusPanel.setActivityVisibilityListener(visible -> {
+            activity.setVisible(visible);
+            card.revalidate();
+        });
+        activity.setVisible(statusPanel.isActivityVisible());
+        card.add(activity);
+        return card;
+    }
+
+    static JPanel stackControls(Component... components) {
+        JPanel panel = new JPanel();
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        panel.setOpaque(false);
+        for (Component component : components) {
+            if (component instanceof JComponent) {
+                ((JComponent) component).setAlignmentX(Component.LEFT_ALIGNMENT);
+            }
+            panel.add(component);
+        }
+        return panel;
+    }
+
+    private static void addVisibilityListener(Component component, Runnable refresh) {
+        component.addComponentListener(new ComponentAdapter() {
+            @Override
+            public void componentShown(ComponentEvent event) {
+                refresh.run();
+            }
+
+            @Override
+            public void componentHidden(ComponentEvent event) {
+                refresh.run();
+            }
+        });
     }
 
     // Package-private so service discovery can be tested without creating a frame or scanning hardware.
@@ -705,6 +872,18 @@ public class StartupFrame {
         JPanel statusArea = new JPanel(new BorderLayout());
         statusArea.setOpaque(false);
         statusArea.add(noPortsMessage, BorderLayout.NORTH);
+        iniSearchStatusLabel = new JLabel("", SwingConstants.CENTER);
+        iniSearchProgressBar = new JProgressBar();
+        iniSearchProgressBar.setIndeterminate(true);
+        iniSearchProgressBar.setPreferredSize(new Dimension(240, 16));
+        iniSearchProgressArea = new JPanel(new BorderLayout(0, 4));
+        iniSearchProgressArea.setOpaque(false);
+        iniSearchProgressArea.setBorder(BorderFactory.createEmptyBorder(10, 0, 0, 0));
+        iniSearchProgressArea.add(iniSearchStatusLabel, BorderLayout.NORTH);
+        iniSearchProgressArea.add(iniSearchProgressBar, BorderLayout.SOUTH);
+        iniSearchProgressArea.setVisible(false);
+        iniLookupProgressDisplay = new IniLookupProgressDisplay(
+            iniSearchProgressArea, iniSearchStatusLabel, this::revealControls);
         JPanel dfuArea = new JPanel(new BorderLayout());
         dfuArea.setOpaque(false);
         dfuArea.setBorder(BorderFactory.createEmptyBorder(12, 0, 0, 0));
@@ -730,6 +909,8 @@ public class StartupFrame {
         Dimension buttonSize = new Dimension(220, 42);
         connectButton.putClientProperty(FlatClientProperties.STYLE_CLASS, "primary");
         connectButton.setPreferredSize(buttonSize);
+        openLogButton.setPreferredSize(buttonSize);
+        openLogButton.setToolTipText("Open an .mlg or .msl data log without connecting an ECU");
         openTunerStudio.setPreferredSize(buttonSize);
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 0));
         buttons.setOpaque(false);
@@ -737,6 +918,12 @@ public class StartupFrame {
         buttons.add(openTunerStudio);
         startupCard.addRow(buttons, 20);
         startupCard.addRow(rememberPortBox, 12);
+
+        startupCard.addRow(StartupCard.divider(), 24);
+        JLabel logPrompt = new JLabel("Review a data log without connecting an ECU", SwingConstants.CENTER);
+        logPrompt.setForeground(StartupCard.themed("Console.TitleBar.mutedForeground", Color.GRAY));
+        startupCard.addRow(StartupCard.fullWidth(logPrompt), 20);
+        startupCard.addRow(openLogButton, 10);
 
         startupCard.addRow(StartupCard.divider(), 24);
         // the tips that the status message's tooltip and texts already give
@@ -759,6 +946,25 @@ public class StartupFrame {
 
         startupCard.addRow(StartupCard.divider(), 20);
         startupCard.addRow(createCardFooter(), 16);
+    }
+
+    /** Adds the startup log viewer and wires its entry button to select it before opening the file chooser. */
+    static void installLogViewerEntry(JTabbedPane tabs, JComponent viewer, AbstractButton openButton,
+                                      Runnable chooseAndOpen) {
+        tabs.addTab(LogViewerHost.TITLE, viewer);
+        openButton.addActionListener(e -> {
+            tabs.setSelectedComponent(viewer);
+            chooseAndOpen.run();
+        });
+    }
+
+    /** Selects the startup viewer and opens a log supplied by the application launcher. */
+    static void openInitialLog(JTabbedPane tabs, JComponent viewer, Consumer<File> open, File initialLog) {
+        if (initialLog == null) {
+            return;
+        }
+        tabs.setSelectedComponent(viewer);
+        open.accept(initialLog);
     }
 
     /** Small logo, the rusEFI link (default branding only) and the console version. */
@@ -904,6 +1110,7 @@ public class StartupFrame {
         if (!asyncJobExecutor.isNotInProgress() || unsupportedEcuHost.isBlocking()) {
             return;
         }
+        ManualIniFilePicker.targetReplaced(selectedPort.port);
         if (selectedPort.isEcu()) {
             connectivityContext.getPortScanner().cachePort(selectedPort);
         }
@@ -923,7 +1130,7 @@ public class StartupFrame {
         LoadingOverlay.show(frame, "Loading " + UiProperties.getDisplayName() + "…", LogoHelper.createLogoLabel());
         SwingUtilities.invokeLater(() ->
             new ConsoleUI(uiContext, selectedPort.port, selectedPort.type, alreadyConnected,
-                frame, unsupportedEcuHost, connectivityContext));
+                frame, unsupportedEcuHost, connectivityContext, softwareUpdateCoordinator));
     }
 
     /**
@@ -944,7 +1151,8 @@ public class StartupFrame {
         prepareForHandoff();
         LoadingOverlay.show(frame, "Loading " + UiProperties.getDisplayName() + "…", LogoHelper.createLogoLabel());
         SwingUtilities.invokeLater(() ->
-            new ConsoleUI(uiContext, ini, image, frame, unsupportedEcuHost, connectivityContext));
+            new ConsoleUI(uiContext, ini, image, frame, unsupportedEcuHost, connectivityContext,
+                softwareUpdateCoordinator));
     }
 
     /**
@@ -965,7 +1173,7 @@ public class StartupFrame {
      * different startup tab last session.
      */
     private boolean shouldAutoConnect() {
-        return asyncJobExecutor.isNotInProgress() && !unsupportedEcuHost.isBlocking();
+        return initialLog == null && asyncJobExecutor.isNotInProgress() && !unsupportedEcuHost.isBlocking();
     }
 
     private boolean isFirmwareOperationInProgress() {
@@ -993,7 +1201,9 @@ public class StartupFrame {
     }
 
     private void autoConnect(PortResult target) {
+        ManualIniFilePicker.targetReplaced(target.port);
         autoConnectedPort = target;
+        long attemptGeneration = ++splashConnectAttemptGeneration;
         // A single-ECU auto-connect is starting: cancel the reveal timer and reflect status on the
         // scanning card so the connect controls never flash before the console opens (#9715).
         if (revealControlsTimer != null) {
@@ -1016,10 +1226,13 @@ public class StartupFrame {
             @Override
             public void onConnectionStatus(boolean isConnected) {
                 if (!isConnected) {
-                    SwingUtilities.invokeLater(() -> onSplashDisconnected());
+                    SwingUtilities.invokeLater(() -> onSplashDisconnected(attemptGeneration));
                     return;
                 }
                 SwingUtilities.invokeLater(() -> {
+                    if (attemptGeneration != splashConnectAttemptGeneration) {
+                        return;
+                    }
                     if (!ConnectionStatusLogic.INSTANCE.isConnected()) {
                         return;
                     }
@@ -1029,13 +1242,13 @@ public class StartupFrame {
                     if (uiContext.getBinaryProtocol().getControllerConfiguration() == null) {
                         return;
                     }
-                    onSplashConnected(target);
+                    onSplashConnected(target, attemptGeneration);
                 });
             }
 
             @Override
             public void onConnectionFailed(String msg) {
-                SwingUtilities.invokeLater(() -> onSplashConnectFailed(msg));
+                SwingUtilities.invokeLater(() -> onSplashConnectFailed(msg, attemptGeneration));
             }
         };
         ConnectionStatusLogic.INSTANCE.addListener(splashListener);
@@ -1091,7 +1304,11 @@ public class StartupFrame {
         revealControlsTimer = new Timer(REVEAL_CONTROLS_DELAY_MS, e -> {
             // Only reveal if we are not mid auto-connect and not already handing off to the console.
             if (autoConnectedPort == null && !isProceeding) {
-                revealControls();
+                if (iniSearchPending) {
+                    startRevealControlsTimer();
+                } else {
+                    revealControls();
+                }
             }
         });
         revealControlsTimer.setRepeats(false);
@@ -1112,10 +1329,129 @@ public class StartupFrame {
         showCard(CARD_STARTUP);
     }
 
+    private void updateIniLookupProgress(IniLocator.LookupProgress progress) {
+        if (progress.stage == IniLocator.LookupStage.COMPLETE) {
+            iniSearchPending = false;
+        } else {
+            iniSearchPending = true;
+        }
+        iniLookupProgressDisplay.accept(progress);
+    }
+
+    static final class IniLookupProgressDisplay {
+        private final JPanel area;
+        private final JLabel label;
+        private final Runnable revealControls;
+        private Timer timer;
+        private IniLocator.LookupProgress latest;
+
+        IniLookupProgressDisplay(JPanel area, JLabel label, Runnable revealControls) {
+            this.area = area;
+            this.label = label;
+            this.revealControls = revealControls;
+        }
+
+        void accept(IniLocator.LookupProgress progress) {
+            if (progress.stage == IniLocator.LookupStage.COMPLETE) {
+                latest = null;
+                if (timer != null) {
+                    timer.stop();
+                    timer = null;
+                }
+                label.setText("");
+                setVisible(false);
+                return;
+            }
+
+            latest = progress;
+            if (area.isVisible()) {
+                render(progress);
+            } else if (timer == null) {
+                timer = new Timer(INI_LOOKUP_INDICATOR_DELAY_MS, event -> {
+                    timer.stop();
+                    timer = null;
+                    IniLocator.LookupProgress buffered = latest;
+                    if (buffered == null) {
+                        return;
+                    }
+                    revealControls.run();
+                    render(buffered);
+                    setVisible(true);
+                });
+                timer.setRepeats(false);
+                timer.start();
+            }
+        }
+
+        boolean isTimerRunningForTests() {
+            return timer != null && timer.isRunning();
+        }
+
+        private void setVisible(boolean visible) {
+            area.setVisible(visible);
+            Container parent = area.getParent();
+            if (parent != null) {
+                parent.revalidate();
+                parent.repaint();
+            }
+        }
+
+        private void render(IniLocator.LookupProgress progress) {
+            switch (progress.stage) {
+                case BUNDLED_INI:
+                    label.setText("Checking bundled INI…");
+                    break;
+                case CURRENT_DIRECTORY:
+                    label.setText("Checking current directory…");
+                    break;
+                case DRIVE_ROOTS:
+                    label.setText(progress.totalRoots <= 0
+                        ? "Searching drive roots…"
+                        : "Searching drive roots… — " + progress.completedRoots + " of " + progress.totalRoots
+                            + " completed (" + progress.activeWorkers + " active)");
+                    break;
+                case CONSOLE_CACHE_DOWNLOAD:
+                    label.setText("Checking console cache / downloading INI…");
+                    break;
+                case TUNERSTUDIO_CACHE:
+                    label.setText("Checking TunerStudio cache…");
+                    break;
+                case COMPLETE:
+                    break;
+                default:
+                    throw new IllegalStateException("Unhandled INI lookup stage: " + progress.stage);
+            }
+        }
+    }
+
+    private boolean ownsIniRecoveryPort(String port) {
+        PortResult selected = (PortResult) portsComboBox.getComboPorts().getSelectedItem();
+        String selectedPort = selected != null
+            && (selected.type == SerialPortType.Ecu || selected.type == EcuWithOpenblt)
+            ? selected.port : null;
+        boolean selectedPortIsPresent = selectedPort != null
+            && connectivityContext.getPortScanner().getCurrentHardware().getKnownPorts().stream()
+                .anyMatch(knownPort -> selectedPort.equals(knownPort.port)
+                    && (knownPort.type == SerialPortType.Ecu || knownPort.type == EcuWithOpenblt));
+        boolean initialScanIntent = autoConnectedPort == null && !isProceeding && !selectedPortIsPresent;
+        return ManualIniFilePicker.ownsRecoveryPort(port,
+            autoConnectedPort == null ? null : autoConnectedPort.port,
+            selectedPort, initialScanIntent);
+    }
+
+    private boolean isExpectedMissingIniClose(String port) {
+        LinkManager.MissingIniFailure failure = uiContext.getLinkManager().getMissingIniFailure();
+        return failure != null && Objects.equals(failure.port, port);
+    }
+
     /**
      * Flip the root {@link CardLayout}. The frame stays fixed-maximized (#9715), so we relayout
      * the content in place rather than packing/resizing the window.
      */
+    JFrame getFrameForTests() {
+        return frame;
+    }
+
     private void showCard(String name) {
         CardLayout cl = (CardLayout) rootContent.getLayout();
         cl.show(rootContent, name);
@@ -1236,7 +1572,7 @@ public class StartupFrame {
      * Detaches the splash connection listener and decides
      * what to do with the live {@link LinkManager}:
      * <ul>
-     *   <li>Firmware jobs ({@link DfuAutoJob}, {@link OpenBltAutoJob}): keep the LM alive —
+     *   <li>Firmware jobs ({@link DfuAutoJob}, {@link OpenBltAutoJob}, branch switches): keep the LM alive —
      *       the job owns the disconnect/reconnect lifecycle.</li>
      *   <li>Tune import ({@link ImportTuneJob}): keep the LM alive — the job submits reads and
      *       writes through the executor queue while the pull thread runs.</li>
@@ -1245,10 +1581,15 @@ public class StartupFrame {
      */
     static void prepareSplashForJob(AsyncJob job, Runnable releaseConnection) {
         // Automatic firmware jobs must pass eligibility before replacing the live splash listeners.
-        if (job instanceof DfuAutoJob || job instanceof OpenBltAutoJob) {
+        if (isFirmwareJob(job)) {
             return;
         }
         releaseConnection.run();
+    }
+
+    static boolean isFirmwareJob(AsyncJob job) {
+        return job instanceof DfuAutoJob || job instanceof OpenBltAutoJob
+            || FirmwareBranchSwitchController.isBranchSwitchJob(job);
     }
 
     private void releaseSplashConnection() {
@@ -1256,7 +1597,7 @@ public class StartupFrame {
         log.info("Releasing splash auto-connection before async job");
 
         Optional<AsyncJob> job = asyncJobExecutor.getJobInProgress();
-        boolean isFirmwareJob = job.map(j -> j instanceof DfuAutoJob || j instanceof OpenBltAutoJob).orElse(false);
+        boolean isFirmwareJob = job.map(StartupFrame::isFirmwareJob).orElse(false);
         boolean isLiveConnectionJob = job.map(j -> j instanceof ImportTuneJob || j instanceof ExportTuneJob || j instanceof OpenBltSwitchJob).orElse(false);
 
         // Detach the original splash listener in all cases — the disconnect() inside
@@ -1336,6 +1677,12 @@ public class StartupFrame {
         });
     }
 
+    private void onSplashConnected(PortResult target, long attemptGeneration) {
+        if (attemptGeneration == splashConnectAttemptGeneration) {
+            onSplashConnected(target);
+        }
+    }
+
     /**
      * Restores the selector LinkManager after a tune import/export job finishes.
      */
@@ -1366,6 +1713,7 @@ public class StartupFrame {
      * on the next scanner tick and the user can manually pick a port or wait for ECU B.
      */
     private void onSplashDisconnected() {
+        splashConnectAttemptGeneration++;
         // A status event may already be queued when the wizard hands off the frame.
         if (isProceeding && !offlineConsoleOpen) {
             return;
@@ -1378,6 +1726,8 @@ public class StartupFrame {
         // Sets isStarted=false so the next connect() can create a new LinkManager connector.
         uiContext.getLinkManager().close();
         if (autoConnectedPort != null) {
+            ManualIniFilePicker.targetLost(autoConnectedPort.port,
+                isExpectedMissingIniClose(autoConnectedPort.port));
             connectivityContext.getPortScanner().invalidatePort(autoConnectedPort.port);
         }
         if (offlineConsoleOpen && autoConnectedPort != null) {
@@ -1395,7 +1745,14 @@ public class StartupFrame {
         revealControls();
     }
 
+    private void onSplashDisconnected(long attemptGeneration) {
+        if (attemptGeneration == splashConnectAttemptGeneration) {
+            onSplashDisconnected();
+        }
+    }
+
     private void onSplashConnectFailed(String msg) {
+        splashConnectAttemptGeneration++;
         log.warn("Splash auto-connect failed: " + msg);
         // Remove the listener before calling close() so the NOT_CONNECTED event it emits does
         // not re-trigger onSplashDisconnected() and overwrite the failure message below.
@@ -1406,6 +1763,8 @@ public class StartupFrame {
         // Per design: keep auto-connect gate closed for the rest of the session.
         uiContext.getLinkManager().close();
         if (autoConnectedPort != null) {
+            ManualIniFilePicker.targetLost(autoConnectedPort.port,
+                isExpectedMissingIniClose(autoConnectedPort.port));
             connectivityContext.getPortScanner().invalidatePort(autoConnectedPort.port);
         }
         autoConnectedPort = null;
@@ -1418,6 +1777,12 @@ public class StartupFrame {
         noPortsMessage.setVisible(true);
         // Reveal the connect controls so the user can retry/pick a port (#9715).
         revealControls();
+    }
+
+    private void onSplashConnectFailed(String msg, long attemptGeneration) {
+        if (attemptGeneration == splashConnectAttemptGeneration) {
+            onSplashConnectFailed(msg);
+        }
     }
 
     /**
@@ -1450,12 +1815,21 @@ public class StartupFrame {
         };
     }
 
-    public void restartConsole() {
-        // not much point requesting an extra click - if we have updated, we shall restart
-        if (frame.isDisplayable())
+    private void restartApplication() {
+        // Restarting closes the window too, so offer to save log edits just like windowClosing does.
+        if (logViewer != null && !logViewer.confirmExit()) {
+            return;
+        }
+        // Start the replacement before closing anything: if it cannot start, keep this window so
+        // the user is not left with no console. The exe fallback has already shown an error then.
+        if (!Autoupdate.startUpdatedConsole()) {
+            return;
+        }
+        if (frame.isDisplayable()) {
             disposeFrameAndProceed();
+        }
         SimulatorHelper.onWindowClosed();
-        Autoupdate.relaunchConsole();
+        System.exit(0);
     }
 
     private void saveTabIndex() {

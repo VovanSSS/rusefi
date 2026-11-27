@@ -979,7 +979,7 @@ spi_device_e digitalPotentiometerSpiDevice;Digital Potentiometer is used by stoc
 	bit useAbsolutePressureForLagTime,"yes","no"
 	! see #8650, only used on the UI
 
-	bit idleReturnTargetRamp,"yes","no";When returning to idle from coasting, start the closed-loop RPM target elevated by the 'RPM upper limit' idle detection threshold, then ramp it down to the normal target over the 'Ramp target duration'. Helps prevent RPM from dipping below the idle target on return to idle.
+	bit idleReturnTargetRamp,"yes","no";When returning to idle from coasting, start the closed-loop RPM target at the RPM the engine has on entering idle (no higher than normal target + 'RPM upper limit'), then ramp it down to the normal target over the 'Ramp target duration'. Helps prevent RPM from dipping below the idle target on return to idle.
 	bit useInjectorFlowLinearizationTable,"yes","no"
 	bit useHbridgesToDriveIdleStepper,"yes","no";If enabled we use two H-bridges to drive stepper idle air valve
 	bit multisparkEnable,"yes","no"
@@ -1718,7 +1718,7 @@ fuel_pressure_sensor_mode_e fuelPressureSensorMode;Absolute: Sensor reads ~100 k
 switch_input_pin_e[LUA_DIGITAL_INPUT_COUNT iterate] luaDigitalInputPins;
 	int16_t ALSMinRPM;;"rpm", 1, 0, 0, 20000, 0
 	int16_t ALSMaxRPM;;"rpm", 1, 0, 0, 20000, 0
-int16_t ALSMaxDuration;;"sec", 1, 0, 0, 10, 0
+int16_t ALSMaxDuration;Longest single anti-lag activation, counted from the moment all activation conditions are met. Releasing any condition re-arms it. 0 = no limit;"sec", 1, 0, 0, 10, 0
 	int8_t ALSMinCLT;;{bitStringValue(unitsLabels, useMetricOnInterface)}, {useMetricOnInterface ? 1 : 1.8}, {useMetricOnInterface ? 0 : 17.77777}, {useMetricOnInterface ? 0 : 32}, {useMetricOnInterface ? 90 : 194}, 0
 	int8_t ALSMaxCLT;;{bitStringValue(unitsLabels, useMetricOnInterface)}, {useMetricOnInterface ? 1 : 1.8}, {useMetricOnInterface ? 0 : 17.77777}, {useMetricOnInterface ? 0 : 32}, {useMetricOnInterface ? 105 : 221}, 0
 uint8_t alsMinTimeBetween;;"", 1, 0, 0, 250, 0
@@ -1774,8 +1774,8 @@ pin_input_mode_e[LUA_DIGITAL_INPUT_COUNT iterate] luaDigitalInputPinModes;
 
 uint8_t[CAM_INPUTS_COUNT iterate] simulatorCamPosition;
 
-adc_channel_e ignKeyAdcChannel
-float ignKeyAdcDivider
+	adc_channel_e ignKeyAdcChannel
+	float ignKeyAdcDivider;This is the ratio of the resistors for the Ingition key input, measure the voltage at the terminal and then adjust this number until the gauge matches the reading.;"coef", 1, 0, 0.01, 99, 2
 
 	pin_mode_e spi6MisoMode;
 
@@ -1952,7 +1952,7 @@ uint8_t autoscale knockFuelTrim;Maximum Amount of Fuel trim when knock;"%", 1, 0
 
 	int8_t[8] airmassToTimingBins;;"mg", 1, 0, -100, 100, 0
 	int8_t[8] airmassToTimingValues;;"deg", 1, 0, -30, 30, 0
-	uint8_t autoscale idleReturnTargetRampDuration;Time for the idle RPM target to ramp down from the elevated return-to-idle value (normal target + 'RPM upper limit') to the normal target. Longer duration gives a gentler, slower settle to idle. Only used when 'Ramp target on return to idle' is enabled.;"seconds", 0.1, 0, 0.1, 15, 1
+	uint8_t autoscale idleReturnTargetRampDuration;Time for the idle RPM target to ramp down from the elevated return-to-idle value (the RPM on entering idle, at most normal target + 'RPM upper limit') to the normal target. Longer duration gives a gentler, slower settle to idle. Only used when 'Ramp target on return to idle' is enabled.;"seconds", 0.1, 0, 0.1, 15, 1
 
 	float wastegatePositionOpenedVoltage;Voltage when the wastegate is fully open;"v", 1, 0, 0, 10, 2
 	float wastegatePositionClosedVoltage;Voltage when the wastegate is closed;"v", 1, 0, 0, 10, 2

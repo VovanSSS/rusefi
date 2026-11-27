@@ -5,9 +5,7 @@ ifeq (,$(BUNDLE_NAME))
 endif
 
 ifeq (,$(BUNDLE_DATE))
-  # Local builds default to today's date (YYMMDD, same format CI passes in explicitly);
-  # CI/release builds set BUNDLE_DATE in the environment, which wins here.
-  BUNDLE_DATE = $(shell date +%y%m%d)
+  BUNDLE_DATE = yymmdd
 endif
 
 ifeq (,$(GITHUB_SHA))
@@ -31,25 +29,9 @@ ifeq ($(UNAME_S),)
 	UNAME_S = $(shell uname -s)
 endif
 
-# NOTE: these blocks must stay BEFORE any rule definition: inside a conditional,
-# a TAB-indented line after a rule would be parsed as a recipe line of that rule
-# instead of a variable assignment (GNU make gotcha).
-
-# BSD ln (macOS) has no -r flag for relative symlinks; use plain -fs there
-ifeq ($(UNAME_S),Darwin)
-	LN = ln -fs
-else
-	LN = ln -rfs
-endif
-
 # *** KLUDGE ***: we do not include DFU files into bundle but we require DFU for checksum manipulations
 ifneq (,$(findstring NT,$(UNAME_S)))
 	H2D = ../misc/encedo_hex2dfu/hex2dfu.exe
-else ifeq ($(UNAME_S),Darwin)
-	# The prebuilt hex2dfu.bin is a Linux x86_64 ELF and cannot run on macOS -
-	# build a native binary from the portable C source instead (rule at the end
-	# of this file: it must stay after all conditional blocks, see the TAB note above).
-	H2D = ../misc/hex2dfu/hex2dfu.mac
 else
 	H2D = ../misc/encedo_hex2dfu/hex2dfu.bin
 endif
@@ -107,15 +89,6 @@ UPDATE_FOLDER_SOURCES = \
 FOLDER_SOURCES =
 
 # Custom board builds don't include the simulator
-HOST_OS := $(shell uname -s 2>/dev/null || echo unknown)
-ifeq ($(HOST_OS),Darwin)
-  # The default simulator bundle target is the Windows exe (mingw-w64); macOS
-  # does not ship it. Skip the simulator on Darwin unless explicitly requested
-  # with BUNDLE_SIMULATOR=true (requires 'brew install mingw-w64').
-  ifeq ($(BUNDLE_SIMULATOR),)
-    BUNDLE_SIMULATOR = false
-  endif
-endif
 ifneq ($(BUNDLE_SIMULATOR),false)
   SIMULATOR_EXE = ../simulator/build/rusefi_simulator.exe
 endif
@@ -124,6 +97,18 @@ UPDATE_CONSOLE_FOLDER_SOURCES = \
   $(CONSOLE_JAR) \
   $(BRANCH_REF_FILE) \
   $(TS_PLUGIN_LAUNCHER_JAR)
+
+# PCAN support is optional and excluded by default.
+# The .dll pair is PEAK's Windows driver binding; libpcanbasic_jni.dylib is the
+# macOS JNI bridge onto MacCAN's libPCBUSB (source: misc/pcanbasic_jni_macos).
+# The bundle is OS-agnostic, so both ship side by side next to rusefi_console.jar;
+# rusefi_updater.sh adds that folder to java.library.path.
+ifeq ($(BUNDLE_PCAN),yes)
+  UPDATE_CONSOLE_FOLDER_SOURCES += \
+    ../java_console/PCANBasic.dll \
+    ../java_console/PCANBasic_JNI.dll \
+    ../java_console/libpcanbasic_jni.dylib
+endif
 
 # Launchers live at the bundle root; they delegate to console/rusefi_console.jar
 ROOT_FOLDER_SOURCES = \
@@ -134,12 +119,6 @@ ROOT_FOLDER_SOURCES = \
 
 CONSOLE_FOLDER_SOURCES = \
   $(SIMULATOR_EXE)
-
-ifeq ($(HOST_OS),Darwin)
-  # macOS PCAN native bridge (JNI wrapper around MacCAN libPCBUSB), loaded by
-  # peak-can-basic via -Djava.library.path=console next to rusefi_console.jar
-  CONSOLE_FOLDER_SOURCES += ../java_console/libpcanbasic_jni.dylib
-endif
 
 #  $(wildcard ../java_console/*.dll) \
 
@@ -165,14 +144,43 @@ endif
 BOOTLOADER_BIN = bootloader/blbuild/openblt_$(PROJECT_BOARD).bin
 BOOTLOADER_HEX = bootloader/blbuild/openblt_$(PROJECT_BOARD).hex
 
+# Both OpenBLT and custom addressed images carry the same build metadata.
+SREC_NAME = rusefi_$(BRANCH_REF_FOR_BUNDLE)_$(BUNDLE_DATE)_$(BUNDLE_NAME)_$(SIGNATURE_HASH)_$(GITHUB_SHA)_update.srec
+
 # We need to put different things in the bundle depending on some meta-info flags
 ifeq ($(USE_OPENBLT),yes)
+  # A board whose resident bootloader is not built or shipped by the firmware
+  # bundle sets BUNDLE_OPENBLT_BOOTLOADER=no to keep just the update .srec and omit the staged bootloader bin/hex.
+ifneq ($(BUNDLE_OPENBLT_BOOTLOADER),no)
   BOOTLOADER_HEX_OUT = $(BOOTLOADER_HEX)
   BOOTLOADER_BIN_OUT = $(DEVICE_BIN_FOLDER)/openblt_$(BRANCH_REF_FOR_BUNDLE)_$(BUNDLE_DATE)_$(BUNDLE_NAME)_$(SIGNATURE_HASH)_$(GITHUB_SHA).bin
-  SREC_TARGET = $(FOLDER)/rusefi_$(BRANCH_REF_FOR_BUNDLE)_$(BUNDLE_DATE)_$(BUNDLE_NAME)_$(SIGNATURE_HASH)_$(GITHUB_SHA)_update.srec
+endif
+
+  SREC_TARGET = $(FOLDER)/$(SREC_NAME)
+ifneq (,$(OPENBLT_WIPE_FLASH_END_EXCLUSIVE))
+  OPENBLT_WIPE_FOLDER = $(BIN_FOLDER)/wipe
+  OPENBLT_WIPE_SREC = $(OPENBLT_WIPE_FOLDER)/rusefi_$(BRANCH_REF_FOR_BUNDLE)_$(BUNDLE_DATE)_$(BUNDLE_NAME)_$(SIGNATURE_HASH)_$(GITHUB_SHA)_wipe.srec
+  OPENBLT_WIPE_MANIFEST = $(OPENBLT_WIPE_FOLDER)/openblt_wipe.properties
+  OPENBLT_WIPE_OUTPUTS = $(OPENBLT_WIPE_SREC) $(OPENBLT_WIPE_MANIFEST)
+  OPENBLT_WIPE_SENTINEL = .openblt-wipe-$(BUNDLE_NAME)-sentinel
+endif
 else
   FIRMWARE_OUTPUTS = $(FOLDER)/$(PROJECT).hex
   BINSRC = $(BUILDDIR)/$(PROJECT).bin
+endif
+
+ifneq ($(BOARD_IMAGE_SCRIPT),)
+  BIN_TARGET =
+  BINSRC =
+  SREC_TARGET = $(FOLDER)/$(SREC_NAME)
+  # Keep the console launchers: they start the JAR, including board-specific UI.
+  # Generic flashing tools are excluded from FULL_BUNDLE_CONTENT below.
+  UPDATE_FOLDER_SOURCES += $(BOARD_IMAGE_README)
+  # Reject even when a stale binary/DFU from an earlier build still exists.
+.PHONY: reject-unaddressed-image
+$(DBIN) $(DFU) $(BUILDDIR)/$(PROJECT).bin: reject-unaddressed-image
+reject-unaddressed-image:
+	$(error This board requires addressed HEX/SREC images; raw binary and generic DFU flashing are disabled)
 endif
 
 # we need these files for crash investigations
@@ -190,7 +198,8 @@ UPDATE_CONSOLE_FOLDER_TARGETS = $(addprefix $(CONSOLE_FOLDER)/,$(notdir $(UPDATE
 
 MOST_COMMON_BUNDLE_FILES = \
   $(UPDATE_FOLDER_TARGETS) \
-  $(UPDATE_CONSOLE_FOLDER_TARGETS)
+  $(UPDATE_CONSOLE_FOLDER_TARGETS) \
+  $(BUNDLE_7ZA_FILES)
 
 UPDATE_BUNDLE_FILES = \
   $(FIRMWARE_OUTPUTS) \
@@ -208,7 +217,38 @@ FULL_BUNDLE_CONTENT = \
   $(BIN_FOLDER) \
   $(ROOT_FOLDER_TARGETS) \
   $(CONSOLE_FOLDER_TARGETS) \
+  $(BUNDLE_JRE) \
   $(TUNE_FOLDER_TARGETS)
+
+ifneq ($(BOARD_IMAGE_SCRIPT),)
+FULL_BUNDLE_CONTENT = $(ROOT_FOLDER_TARGETS) $(CONSOLE_FOLDER_TARGETS) $(BUNDLE_JRE)
+endif
+
+# [tag:bundled_windows_jre] Full board bundles carry Java beside the launcher;
+# autoupdate archives intentionally omit it so updates cannot replace a running JVM.
+BUNDLE_JRE = $(FOLDER)/jre
+WINDOWS_JRE_CACHE ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME)/rusefi/jre,$(HOME)/.cache/rusefi/jre)
+WINDOWS_JRE_ARCHIVE ?=
+WINDOWS_JRE_MANIFEST ?=
+PYTHON ?= python3
+$(BUNDLE_JRE): .FORCE | $(FOLDER)
+	rm -rf $@
+	$(PYTHON) bin/prepare_windows_jre.py $@ --cache-dir "$(WINDOWS_JRE_CACHE)" \
+	  $(if $(WINDOWS_JRE_ARCHIVE),--archive "$(WINDOWS_JRE_ARCHIVE)") \
+	  $(if $(WINDOWS_JRE_MANIFEST),--manifest "$(WINDOWS_JRE_MANIFEST)")
+
+# Compressed INI lookup requires the pinned Windows tool beside the Console JAR.
+BUNDLE_7ZA_FILES = $(addprefix $(CONSOLE_FOLDER)/,7za.exe 7za-LICENSE.txt 7za-readme.txt)
+WINDOWS_7ZA_CACHE ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME)/rusefi/7za,$(HOME)/.cache/rusefi/7za)
+WINDOWS_7ZA_ARCHIVE ?=
+$(BUNDLE_7ZA_FILES): $(CONSOLE_FOLDER)/.7za-sentinel ;
+$(CONSOLE_FOLDER)/.7za-sentinel: bin/prepare_windows_7za.sh .FORCE | $(CONSOLE_FOLDER)
+	@set -e; stage=$$(mktemp -d "$(CONSOLE_FOLDER)/.7za.XXXXXX"); \
+	  trap 'rm -rf "$$stage"' EXIT; \
+	  bash bin/prepare_windows_7za.sh "$$stage" --cache-dir "$(WINDOWS_7ZA_CACHE)" \
+	    $(if $(WINDOWS_7ZA_ARCHIVE),--archive "$(WINDOWS_7ZA_ARCHIVE)"); \
+	  mv "$$stage/"* "$(CONSOLE_FOLDER)/"; \
+	  touch "$@"
 
 BUNDLE_FILES = \
   $(UPDATE_BUNDLE_FILES) \
@@ -231,67 +271,91 @@ $(BOOTLOADER_HEX) $(BOOTLOADER_BIN): .bootloader-sentinel ;
 # We pass SUBMAKE=yes to the bootloader Make instance so it knows not to try to build configs,
 #  as that would result in two simultaneous config generations, which causes issues.
 .bootloader-sentinel: $(CONFIG_FILES) .FORCE
-	BOARD_DIR=../$(BOARD_DIR) BOARD_META_PATH=../$(BOARD_META_PATH) TGT_SENTINEL=../$(TGT_SENTINEL) WHITE_LABEL=$(WHITE_LABEL) $(MAKE) -C bootloader -r SUBMAKE=yes TS_PAGE_GUARD_DEFS="$(TS_PAGE_GUARD_DEFS)"
+ifneq ($(BOARD_IMAGE_SCRIPT),)
+	$(error This board preserves its resident bootloader; building a replacement is disabled)
+else
+	BOARD_DIR=../$(BOARD_DIR) BOARD_META_PATH=../$(BOARD_META_PATH) SHORT_BOARD_NAME=$(SHORT_BOARD_NAME) TGT_SENTINEL=../$(TGT_SENTINEL) WHITE_LABEL=$(WHITE_LABEL) $(MAKE) -C bootloader -r SUBMAKE=yes TS_PAGE_GUARD_DEFS="$(TS_PAGE_GUARD_DEFS)"
 	@touch $@
+endif
 
 $(BUILDDIR)/$(PROJECT).map: $(BUILDDIR)/$(PROJECT).elf
 
-$(SREC_TARGET): $(BUILDDIR)/rusefi.srec
-ifeq ($(UNAME_S),Darwin)
-	$(LN) $(abspath $<) $@
-else
-	$(LN) $< $@
-endif
+$(SREC_TARGET): $(BUILDDIR)/rusefi.srec | $(FOLDER)
+	ln -rfs $< $@
 
 $(FIRMWARE_OUTPUTS): $(FOLDER)/%: $(BUILDDIR)/% | $(FOLDER)
-ifeq ($(UNAME_S),Darwin)
-	$(LN) $(abspath $<) $@
-else
-	$(LN) $< $@
-endif
+	ln -rfs $< $@
 
-# BIN_FOLDER is a .FORCE target whose recipe rm -rf's the folder (and with it
-# this symlink) on every bundle run, so it must be a NORMAL prerequisite here:
-# with an order-only dependency make can decide this target is up to date
-# BEFORE BIN_FOLDER's recipe deletes it, and the symlink never comes back
-# (the 2026-08-23 zip shipped an empty bin/device/).
-$(BOOTLOADER_BIN_OUT): $(BOOTLOADER_BIN) $(BIN_FOLDER) | $(DEVICE_BIN_FOLDER)
-ifeq ($(UNAME_S),Darwin)
-	$(LN) $(abspath $<) $@
-else
-	$(LN) $< $@
-endif
+# Forced and self-sufficient: the $(BIN_FOLDER) recipe rm -rf's bin/ on every run,
+# which make cannot see (it caches stats and assumes recipes only touch their own
+# target). A cached "exists" for the dir or the symlink would otherwise skip this
+# rule, so re-create both unconditionally after the wipe.
+$(BOOTLOADER_BIN_OUT): $(BOOTLOADER_BIN) .FORCE | $(BIN_FOLDER)
+	mkdir -p $(dir $@)
+	ln -rfs $< $@
 
 $(FOLDER)/$(PROJECT).dfu: $(FOLDER)/%: $(DELIVER)/% | $(FOLDER)
-ifeq ($(UNAME_S),Darwin)
-	$(LN) $(abspath $<) $@
-else
-	$(LN) $< $@
-endif
+	ln -rfs $< $@
 
 # The bundled .bin gets a unique name (BIN_TARGET) so it can't be mismatched to the
 # wrong board; it still links to the plain deliver/ .bin ($(DBIN)).
+ifneq ($(BIN_TARGET),)
 $(BIN_TARGET): $(DBIN) | $(FOLDER)
-ifeq ($(UNAME_S),Darwin)
-	$(LN) $(abspath $<) $@
-else
-	$(LN) $< $@
+	ln -rfs $< $@
 endif
 
 HEX_BASE_ADDRESS = $(shell $(OD) -h -j .vectors $(BUILDDIR)/$(PROJECT).elf | awk '/.vectors/ {print $$5 }')
-CHECKSUM_ADDRESS = 0x$(shell echo "ibase=16; obase=10; ${HEX_BASE_ADDRESS} + 1C" | bc)
+# Fail during recipe expansion before hex2dfu runs if objdump returned no usable
+# 32-bit address. Shell arithmetic avoids a bc dependency on Windows/Cygwin.
+CHECKSUM_ADDRESS = $(or $(shell \
+    base='$(HEX_BASE_ADDRESS)'; \
+    printf '%s\n' "$$base" | LC_ALL=C grep -Eq '^[0-9a-fA-F]{1,8}$$' || exit 1; \
+    checksum=$$((0x$$base + 0x1C)); \
+    [ "$$checksum" -le 4294967295 ] || exit 1; \
+    printf '0x%X' "$$checksum"),$(error Invalid .vectors base address '$(HEX_BASE_ADDRESS)' for checksum))
 
+ifneq ($(BOARD_IMAGE_SCRIPT),)
+$(BUILDDIR)/rusefi.srec: $(BUILDDIR)/$(PROJECT).elf
+	$(PYTHON) $(BOARD_IMAGE_SCRIPT) --format srec $< $@
+else ifneq ($(CPU_ARCH),ARMCMx)
+# no Cortex-M vector table, so no image CRC slot at .vectors + 0x1C;
+# the SREC keeps the ELF load addresses
+$(BUILDDIR)/rusefi.srec: $(BUILDDIR)/$(PROJECT).elf
+	$(CP) -O srec $< $@
+else
 $(BUILDDIR)/rusefi.srec: $(BUILDDIR)/$(PROJECT).hex
 	# make sure we create the srec from a binary with crc
 	$(H2D) -i $< -c $(CHECKSUM_ADDRESS) -b $(DBIN_CRC)
 	$(CP) -I binary -O srec --change-addresses=0x$(HEX_BASE_ADDRESS) $(DBIN_CRC) $@
+endif
+
+ifneq (,$(OPENBLT_WIPE_OUTPUTS))
+$(OPENBLT_WIPE_OUTPUTS): $(OPENBLT_WIPE_SENTINEL) ;
+
+$(OPENBLT_WIPE_SENTINEL): $(BUILDDIR)/$(PROJECT).elf $(OPENBLT_WIPE_GENERATOR_JAR) .FORCE | $(BIN_FOLDER)
+	java -jar $(OPENBLT_WIPE_GENERATOR_JAR) \
+		--output $(OPENBLT_WIPE_SREC) \
+		--manifest $(OPENBLT_WIPE_MANIFEST) \
+		--start 0x$(HEX_BASE_ADDRESS) \
+		--end-exclusive $(OPENBLT_WIPE_FLASH_END_EXCLUSIVE) \
+		--bundle-target $(BUNDLE_NAME) \
+		--bootloader-target $(SHORT_BOARD_NAME) \
+		--mcu-family $(PROJECT_CPU)
+	@touch $@
+endif
 
 # The DFU is currently not included in the bundle, so these prerequisites are listed as order-only to avoid building it.
 # If you want it, you can build it with `make rusefi.snapshot.$BUNDLE_NAME/rusefi.dfu`
 $(DFU) $(DBIN): .h2d-sentinel ;
 
-.h2d-sentinel: $(BUILDDIR)/$(PROJECT).hex $(BOOTLOADER_HEX_OUT) $(BINSRC) $(H2D) | $(DELIVER)
-ifeq ($(USE_OPENBLT),yes)
+.h2d-sentinel: $(BUILDDIR)/$(PROJECT).hex $(BOOTLOADER_HEX_OUT) $(BINSRC) | $(DELIVER)
+ifneq ($(BOARD_IMAGE_SCRIPT),)
+	$(error This board requires addressed HEX/SREC images; raw binary and generic DFU flashing are disabled)
+else
+ifneq ($(CPU_ARCH),ARMCMx)
+	# no Cortex-M vector table, so no image CRC slot and no DFU: the plain binary is the deliverable
+	cp $(BUILDDIR)/$(PROJECT).bin $(DBIN)
+else ifeq ($(USE_OPENBLT),yes)
 	$(H2D) -i $(BOOTLOADER_HEX) -i $(BUILDDIR)/$(PROJECT).hex -c $(CHECKSUM_ADDRESS) -o $(DFU) -b $(DBIN)
 	# TODO: handle .dfu file which is only used by Linux consumers!
 	bin/set_bl_bin_version.sh $(DBIN)
@@ -300,6 +364,7 @@ else
 	cp $(BUILDDIR)/$(PROJECT).bin $(DBIN)
 endif
 	@touch $@
+endif
 
 OBFUSCATED_SREC = $(FOLDER)/rusefi-$(BRANCH_REF_FOR_BUNDLE)_$(BUNDLE_DATE)_$(BUNDLE_NAME)_$(SIGNATURE_HASH)_$(GITHUB_SHA)_obfuscated.srec
 
@@ -331,34 +396,46 @@ $(TUNE_FOLDER_TARGETS): $(TUNE_FOLDER)/%: $(BOARD_DIR)/% | $(TUNE_FOLDER)
 $(DELIVER) $(ARTIFACTS) $(STAGING_FOLDER) $(CONSOLE_FOLDER) $(DRIVERS_FOLDER) $(TUNE_FOLDER):
 	mkdir -p $@
 
+# The rm -rf clears stale content (bundled names embed date/sha), but it also
+# deletes other rules' outputs staged under bin/ - something make's model does not
+# allow for (stat caching assumes recipes only touch their own target). Any rule
+# placing a file under bin/ must therefore be .FORCE'd, order itself after this
+# rule with "| $(BIN_FOLDER)", and mkdir -p its own subdirectory in its recipe
+# (see $(BOOTLOADER_BIN_OUT)); a plain directory target for a subdir of bin/ gets
+# silently skipped on incremental builds.
 $(BIN_FOLDER): .FORCE | $(FOLDER)
 	rm -rf $@
 	mkdir -p $@
-	find ../java_console/bin -maxdepth 1 -mindepth 1 | xargs -I{} $(LN) {} $@/
-
-# BIN_FOLDER is a .FORCE target whose recipe rm -rf's the folder, so this
-# directory can be deleted right before a consumer runs; always re-mkdir it
-# (mkdir -p is idempotent and cheap) instead of relying on up-to-date checks.
-$(DEVICE_BIN_FOLDER): .FORCE | $(BIN_FOLDER)
-	mkdir -p $@
+	find ../java_console/bin -maxdepth 1 -mindepth 1 | xargs -I{} ln -rfs {} $@/
 
 $(BRANCH_REF_FILE):
 	cp $(PROJECT_DIR)/../release.txt $(BRANCH_REF_FILE)
 	echo "platform=$(BUNDLE_NAME)" >> $(BRANCH_REF_FILE) ; echo "release=$(BRANCH_REF_FOR_BUNDLE)" >> $(BRANCH_REF_FILE)
 
-$(ARTIFACTS)/$(WHITE_LABEL_BUNDLE_NAME).zip: $(BUNDLE_FILES) | $(ARTIFACTS)
+# Check even an existing INI before packaging it. The generator also runs this
+# validator, but custom generators and cached files must pass the same gate.
+# Keep this phony check a normal ZIP prerequisite: renamed staging symlinks
+# can point to older firmware, but the archive must still get the current names.
+.PHONY: validate-bundle-ini
+validate-bundle-ini: $(INI_FILE) $(CONFIG_DEFINITION_JAR)
+	java -cp "$(CONFIG_DEFINITION_JAR)" com.rusefi.output.GeneratedIniValidator "$(INI_FILE)"
+
+$(ARTIFACTS)/$(WHITE_LABEL_BUNDLE_NAME).zip: $(BUNDLE_FILES) $(OPENBLT_WIPE_OUTPUTS) validate-bundle-ini | $(ARTIFACTS)
+	rm -f $@
 	zip -r $@ $(BUNDLE_FILES)
 	[ -z "$(POST_ZIP_SCRIPT)" ] || bash $(POST_ZIP_SCRIPT)
 
-$(ARTIFACTS)/$(WHITE_LABEL_BUNDLE_NAME)_obfuscated_public.zip:  $(OBFUSCATED_OUT) $(BUNDLE_FILES) | $(ARTIFACTS)
+$(ARTIFACTS)/$(WHITE_LABEL_BUNDLE_NAME)_obfuscated_public.zip:  $(OBFUSCATED_OUT) $(BUNDLE_FILES) $(OPENBLT_WIPE_OUTPUTS) validate-bundle-ini | $(ARTIFACTS)
+	rm -f $@
 	zip -r $@ $(FULL_BUNDLE_CONTENT) $(MOST_COMMON_BUNDLE_FILES) $(OBFUSCATED_SREC)
 	[ -z "$(POST_O_ZIP_SCRIPT)" ] || bash $(POST_O_ZIP_SCRIPT)
 
 # The autoupdate zip doesn't have a folder with the bundle contents
-$(ARTIFACTS)/$(WHITE_LABEL_BUNDLE_NAME)_autoupdate.zip: $(UPDATE_BUNDLE_FILES) | $(ARTIFACTS)
+$(ARTIFACTS)/$(WHITE_LABEL_BUNDLE_NAME)_autoupdate.zip: $(UPDATE_BUNDLE_FILES) validate-bundle-ini | $(ARTIFACTS)
+	rm -f $@
 	cd $(FOLDER) &&	zip -r ../$@ $(subst $(FOLDER)/,,$(UPDATE_BUNDLE_FILES))
 
-$(ARTIFACTS)/$(WHITE_LABEL_BUNDLE_NAME)_obfuscated_public_autoupdate.zip:  $(OBFUSCATED_OUT) $(BUNDLE_FILES) | $(ARTIFACTS)
+$(ARTIFACTS)/$(WHITE_LABEL_BUNDLE_NAME)_obfuscated_public_autoupdate.zip:  $(OBFUSCATED_OUT) $(UPDATE_BUNDLE_FILES) validate-bundle-ini | $(ARTIFACTS)
 	cd $(FOLDER) &&	zip -r ../$@ $(subst $(FOLDER)/,,$(MOST_COMMON_BUNDLE_FILES)) $(subst $(FOLDER)/,,$(OBFUSCATED_SREC))
 
 .PHONY: bundle build_both_bundles autoupdate obfuscated bin hex dfu map elf list srec bootloader
@@ -392,22 +469,7 @@ PERCENT = %
 
 .SECONDEXPANSION:
 $(FOLDER_TARGETS) $(UPDATE_FOLDER_TARGETS) $(ROOT_FOLDER_TARGETS): $(FOLDER)/%: $$(filter $$(PERCENT)$$*,$(FOLDER_SOURCES) $(UPDATE_FOLDER_SOURCES) $(ROOT_FOLDER_SOURCES)) | $(FOLDER)
-ifeq ($(UNAME_S),Darwin)
-	$(LN) $(abspath $<) $@
-else
-	$(LN) $< $@
-endif
+	ln -rfs $< $@
 
 $(CONSOLE_FOLDER_TARGETS) $(UPDATE_CONSOLE_FOLDER_TARGETS): $(CONSOLE_FOLDER)/%: $$(filter $$(PERCENT)$$*,$(CONSOLE_FOLDER_SOURCES) $(UPDATE_CONSOLE_FOLDER_SOURCES)) | $(CONSOLE_FOLDER)
-ifeq ($(UNAME_S),Darwin)
-	$(LN) $(abspath $<) $@
-else
-	$(LN) $< $@
-endif
-
-# macOS-only: native hex2dfu built from the portable C source (the prebuilt
-# hex2dfu.bin is a Linux x86_64 ELF). This rule lives at the end of the file
-# because it must not precede the conditional blocks above (a TAB-indented
-# line inside a conditional after a rule would parse as a recipe of that rule).
-../misc/hex2dfu/hex2dfu.mac: ../misc/hex2dfu/hex2dfu.c
-	cc -O2 -o $@ $<
+	ln -rfs $< $@

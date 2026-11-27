@@ -218,16 +218,7 @@ public:
 	 * for virtual double trigger see timeAtVirtualZeroNt
 	 */
 	efitick_t startOfCycleNt;
-
-	/**
-	 * Duration of the last FULLY completed trigger revolution, measured at
-	 * the sync point that closed it (nowNt - startOfCycleNt before the
-	 * start-of-cycle is moved). Used by the minimum-elapsed-time sync gate:
-	 * a real gap can only arrive roughly one revolution after the previous
-	 * sync, while a noise storm inflates the event count and can place a
-	 * window-matching edge at count == expectedCount a few ms after the
-	 * previous sync - see crankingTransition60_2RealCarProfileNoiseStormDoesNotFalseSync.
-	 */
+	// Previous complete revolution, used to reject implausibly early sync gaps.
 	efitick_t lastFullRevolutionDurationNt = 0;
 
 	uint32_t findTriggerZeroEventIndex(
@@ -300,10 +291,17 @@ public:
 		return m_hasSynchronizedPhase;
 	}
 
-	void setNeedsDisambiguation(bool needsDisambiguation) {
+	void setNeedsDisambiguation(bool needsDisambiguation, bool expectDisambiguation = false) {
 		m_needsDisambiguation = needsDisambiguation;
+		m_expectDisambiguation = expectDisambiguation;
 
 		resetHasFullSync();
+	}
+
+	// [tag:injection_phase_sync] Whether engine phase is either known already or expected to
+	// become known (a cam input is configured), see getCurrentInjectionMode()
+	bool expectDisambiguation() const {
+		return m_expectDisambiguation;
 	}
 
 	void onTriggerError() override;
@@ -332,6 +330,13 @@ private:
 	 * crank sync point is found - see resetHasFullSync().
 	 */
 	bool m_needsDisambiguation = false;
+
+	/**
+	 * True when phase information is expected to arrive: a cam input is configured, so
+	 * syncEnginePhase() will be called once the cam decodes. False for crank-only setups,
+	 * and for phase sources without a cam input, where waiting for phase could last forever.
+	 */
+	bool m_expectDisambiguation = false;
 };
 
 class VvtTriggerDecoder : public TriggerDecoderBase {

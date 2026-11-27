@@ -26,6 +26,13 @@
 #include "auto_generated_sync_edge.h"
 #include "board_overrides.h"
 
+#if IS_WINDOWS_COMPILER
+// COFF weak externals need the fallback in the calling translation unit.
+// A separate weak body leaves the call unresolved (or zero with a weak
+// declaration). ELF/ARM keeps defaults separate so LTO honors board overrides.
+#include "trigger_central_hooks.inc"
+#endif
+
 #if EFI_TUNER_STUDIO
 #include "tunerstudio.h"
 #endif /* EFI_TUNER_STUDIO */
@@ -33,6 +40,10 @@
 #if EFI_ENGINE_SNIFFER
 WaveChart waveChart;
 #endif /* EFI_ENGINE_SNIFFER */
+
+#ifndef EFI_TRIGGER_DEBOUNCE
+#define EFI_TRIGGER_DEBOUNCE TRUE
+#endif
 
 #define TRIGGER_WAVEFORM(x) getTriggerCentral()->triggerShape.x
 
@@ -400,13 +411,11 @@ void handleVvtCamSignal(TriggerValue front, efitick_t nowNt, int index) {
 		return;
 	}
 
-	// If the main trigger is not synchronized, don't decode VVT yet
-	if (!tc->triggerState.getShaftSynchronized()) {
-		return;
-	}
-
 	TriggerDecoderBase& vvtDecoder = tc->vvtState[bankIndex][camIndex];
 
+	// The cam decoder doesn't need the crank, so feed it every edge, including while the crank is
+	// unsynchronized (cranking, or resyncing after a crank trigger error). If it missed edges it
+	// would lose its own sync, or worse, find a false sync point and give the crank the wrong phase.
 	if (isVvtWithRealDecoder) {
 		vvtDecoder.decodeTriggerEvent(
 				"vvt",
@@ -415,6 +424,11 @@ void handleVvtCamSignal(TriggerValue front, efitick_t nowNt, int index) {
 			tc->vvtTriggerConfiguration[camIndex],
 			front == TriggerValue::RISE ? SHAFT_PRIMARY_RISING : SHAFT_PRIMARY_FALLING, nowNt);
 		vvtDecoder.vvtToothDurations0 = (uint32_t)NT2US(vvtDecoder.toothDurations[0]);
+	}
+
+	// Everything from here on compares the cam against crank position, which needs crank sync
+	if (!tc->triggerState.getShaftSynchronized()) {
+		return;
 	}
 
     // here we count all cams together
@@ -492,33 +506,10 @@ void handleVvtCamSignal(TriggerValue front, efitick_t nowNt, int index) {
 
 	// Only record VVT position if we have full engine sync - may be bogus before that point
 	if (tc->triggerState.hasSynchronizedPhase()) {
-		// Cam-phase continuity cross-check: a fixed cam must report the same
-		// phase every cam revolution. A crank-sync basis error (a false sync
-		// that slipped past the position gate) shifts this reading by the sync
-		// error, so a jump beyond the board's drift limit forces the crank
-		// decoder to desync and re-sync cleanly on the next real gap. Only
-		// boards with a fixed cam opt in via custom_board_vvtDriftLimit
-		// (no board currently opts in) - VVT-phaser engines legitimately move
-		// the cam.
-		float driftLimit = get_board_override_result(custom_board_vvtDriftLimit, 0.0f);
-		if (driftLimit > 0 && tc->hasVvtPosition[bankIndex][camIndex]) {
-			float drift = wrapVvt(vvtPosition - tc->vvtPosition[bankIndex][camIndex], FOUR_STROKE_CYCLE_DURATION / 2);
-
-			if (absF(drift) > driftLimit) {
-				warning(ObdCode::CUSTOM_VVT_PHASE_JUMP, "VVT phase jump %.1f deg (limit %.1f) - crank re-sync", drift, driftLimit);
-				tc->triggerState.setShaftSynchronized(false);
-			}
-		}
-
 		tc->vvtPosition[bankIndex][camIndex] = vvtPosition;
-		tc->hasVvtPosition[bankIndex][camIndex] = true;
-		// master moved VVT freshness onto a 1-second timeout timer (isVvtPositionFresh,
-		// used by the merged vvt.cpp observePlant): keep it maintained alongside the
-		// branch's hasVvtPosition flag so VVT does not go permanently stale.
 		tc->vvtPositionUpdateTimer[bankIndex][camIndex].reset(nowNt);
 	} else {
 		tc->vvtPosition[bankIndex][camIndex] = 0;
-		tc->hasVvtPosition[bankIndex][camIndex] = false;
 		tc->vvtPositionUpdateTimer[bankIndex][camIndex].init();
 	}
 }
@@ -960,6 +951,30 @@ angle_t TriggerCentral::findNextTriggerToothAngle(int p_currentToothIndex) {
  */
 __attribute__((noinline)) void TriggerCentral::handleShaftSignal(trigger_event_e signal, efitick_t timestamp) {
 	uint32_t t0 = getTimeNowLowerNt();
+
+	// Board opt-in input debounce (m74_9): VR comparator ringing and starter
+	// noise arrive as edge bursts far below the real tooth period. Dropping
+	// them here keeps the event count honest, so the position gate and the
+	// tooth-count sync validation see real teeth only. The window is applied
+	// PER POLARITY: a burst is a same-polarity double edge, while the
+	// OPPOSITE edge of a real tooth arrives sooner than the window at high
+	// rpm (the L9779 output duty compresses - at 295 rpm the short half-tooth
+	// is ~1.16 ms against the ~1.17 ms threshold), so any-edge debounce eats
+	// real useful edges there and shifts the decoder's phase basis. A real
+	// same-polarity edge is a full tooth away, far above toothUs/3.
+#if EFI_TRIGGER_DEBOUNCE
+	float debounceUs = get_board_override_result(custom_board_triggerDebounceUs, 0.0f);
+	if (debounceUs > 0) {
+		int polarity = isTriggerUpEvent(signal) ? 0 : 1;
+		// Short debounce intervals fit in 32 bits; truncate microseconds before widening to ticks.
+		const auto debounceNt = US2NT(static_cast<int32_t>(debounceUs));
+		if (lastDebouncedTriggerEdgeNt[polarity] != 0 && timestamp - lastDebouncedTriggerEdgeNt[polarity] < debounceNt) {
+			triggerDebounceDropCount++;
+			return;
+		}
+		lastDebouncedTriggerEdgeNt[polarity] = timestamp;
+	}
+#endif // EFI_TRIGGER_DEBOUNCE
 	if (triggerShape.shapeDefinitionError) {
 		// trigger is broken, we cannot do anything here
 		warning(ObdCode::CUSTOM_ERR_UNEXPECTED_SHAFT_EVENT, "Shaft event while trigger is mis-configured");
@@ -985,16 +1000,21 @@ __attribute__((noinline)) void TriggerCentral::handleShaftSignal(trigger_event_e
 	isSpinningJustForWatchdog = true;
 
 #if EFI_HD_ACR
-    bool firstEventInAWhile = m_lastEventTimer.hasElapsedSec(1);
-	if (firstEventInAWhile) {
-        // let's open that valve on first sign of movement
-        engine->module<HarleyAcr>()->updateAcr();
-	}
+	bool firstEventInAWhile = m_lastEventTimer.hasElapsedSec(1);
 #endif // EFI_HD_ACR
 
-  if (boardAllowTriggerActions()) {
-	  m_lastEventTimer.reset(timestamp);
-  }
+	// ACR must see this tooth as recent movement when it evaluates its state.
+	// Capture the previous silence above before refreshing the movement timer.
+	if (boardAllowTriggerActions()) {
+		m_lastEventTimer.reset(timestamp);
+	}
+
+#if EFI_HD_ACR
+	if (firstEventInAWhile) {
+		// let's open that valve on first sign of movement
+		engine->module<HarleyAcr>()->updateAcr();
+	}
+#endif // EFI_HD_ACR
 
 	int eventIndex = (int) signal;
 	efiAssertVoid(ObdCode::CUSTOM_TRIGGER_EVENT_TYPE, eventIndex >= 0 && eventIndex < HW_EVENT_TYPES, "signal type");
@@ -1413,6 +1433,11 @@ void TriggerCentral::applyShapesConfiguration() {
 
   applyCamGapOverride();
 
+	bool primaryNeedsDisambiguation = engine->triggerCentral.triggerShape.needsDisambiguation();
+
+	// If we already don't need disambiguation, we can expect it (immediately)
+	bool expectDisambiguation = !primaryNeedsDisambiguation;
+
 	for (int camIndex = 0; camIndex < CAMS_PER_BANK; camIndex++) {
 		// todo: should 'vvtWithRealDecoder' be used here?
 		if (engineConfiguration->vvtMode[camIndex] != VVT_INACTIVE) {
@@ -1422,11 +1447,21 @@ void TriggerCentral::applyShapesConfiguration() {
 				vvtTriggerConfiguration[camIndex],
 				initState
 			);
+
+			for (int bankIndex = 0; bankIndex < BANKS_COUNT; bankIndex++) {
+				int inputIndex = bankIndex * CAMS_PER_BANK + camIndex;
+
+				// [tag:injection_phase_sync] With a cam input, engine phase will be known once
+				// the cam decodes. With none we run crank-only and must not wait for it.
+				if (isBrainPinValid(engineConfiguration->camInputs[inputIndex])) {
+					expectDisambiguation = true;
+				}
+			}
 		}
 	}
 
 	// This is not the right place for this, but further refactoring has to happen before it can get moved.
-	triggerState.setNeedsDisambiguation(engine->triggerCentral.triggerShape.needsDisambiguation());
+	triggerState.setNeedsDisambiguation(primaryNeedsDisambiguation, expectDisambiguation);
 
 }
 

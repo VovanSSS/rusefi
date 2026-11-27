@@ -38,6 +38,8 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import com.rusefi.util.RestorePointStore;
+
 import javax.swing.JComponent;
 import javax.swing.SwingUtilities;
 
@@ -58,6 +60,20 @@ public class CalibrationsHelper {
      *  tune after a manual OpenBLT flash, where the board is already in the bootloader before flashing
      *  (no live ECU to read pre-flash like the auto path does). [tag:better_ux_for_flashing] */
     private static volatile Optional<CalibrationsInfo> lastEcuCalibrations = Optional.empty();
+
+    /**
+     * [tag:restore_points] The tune read before a firmware update, every page, kept as a restore point alongside the
+     * update's own backup. A failure is logged and the update goes on.
+     */
+    static void saveRestorePoint(CalibrationsInfo calibrations, UpdateOperationCallbacks callbacks) {
+        try {
+            RestorePointStore.shared()
+                .saveQuietly(calibrations.generateMsq(), RestorePointStore.Reason.BEFORE_FIRMWARE_UPDATE, null)
+                .ifPresent(point -> callbacks.logLine("Restore point saved: " + point.file.getFileName()));
+        } catch (RuntimeException e) {
+            log.error("Failed to make a restore point before the update: " + e, e);
+        }
+    }
 
     public static void discardLastEcuCalibrations() {
         lastEcuCalibrations = Optional.empty();
@@ -122,6 +138,19 @@ public class CalibrationsHelper {
         return mergeResult.mergedCalibrations.isPresent()
             ? PostMergeDecision.WRITE_MERGED
             : PostMergeDecision.RESET_TO_DEFAULTS;
+    }
+
+    static boolean startCalibrationRestoreIfSelected(
+        final MergeResult mergeResult,
+        final UpdateOperationCallbacks callbacks
+    ) {
+        if (!mergeResult.mergedCalibrations.isPresent()
+            || (callbacks.isInteractive() && !MigrateSettingsCheckboxState.isMigrationNeeded)) {
+            return false;
+        }
+
+        callbacks.updateFirmwareProgress(UpdateOperationCallbacks.FirmwareUpdateStage.CALIBRATION_RESTORE, 0);
+        return true;
     }
 
     public static void main(String[] args) {
@@ -243,6 +272,8 @@ public class CalibrationsHelper {
     ) {
         AutoupdateUtil.assertNotAwtThread();
 
+        callbacks.updateFirmwareProgress(UpdateOperationCallbacks.FirmwareUpdateStage.CALIBRATION_BACKUP, 0);
+
         final String timestampFileNameComponent = DATE_FORMAT.format(new Date());
         final String backupName = getFileNameWithoutExtension(timestampFileNameComponent, "backup_from_ecu");
 
@@ -275,6 +306,7 @@ public class CalibrationsHelper {
             }
 
             if (calibrations.isPresent()) {
+                saveRestorePoint(calibrations.get(), callbacks);
                 break;
             }
 
@@ -307,6 +339,7 @@ public class CalibrationsHelper {
         }
 
         prevCalibrations = calibrations;
+        callbacks.updateFirmwareProgress(UpdateOperationCallbacks.FirmwareUpdateStage.CALIBRATION_BACKUP, 100);
 
         if (!prepareFirmwareHandoff(bp, lm, beforeDisconnect)) {
             return false;
@@ -333,10 +366,18 @@ public class CalibrationsHelper {
             }
             case 1: {
                 final PortResult newEcuPort = ecuPortsAfterFirmwareUpdate.get(0);
+                callbacks.updateFirmwareProgress(UpdateOperationCallbacks.FirmwareUpdateStage.CALIBRATION_FINALIZE, 0);
                 callbacks.logLine(String.format(
                     "ECU is found on port %s after firmware update.",
                     newEcuPort.port
                 ));
+
+                if (policy == FirmwareUpdatePolicy.FORWARD_MIGRATION
+                    && !prepareCalibrationsForMigration(newEcuPort.port,
+                        prevCalibrations.map(CalibrationsInfo::getIniFile).orElse(null),
+                        callbacks, connectivityContext)) {
+                    return false;
+                }
 
                 if (skipCalibrationRestore) {
                     callbacks.warning();
@@ -496,8 +537,7 @@ public class CalibrationsHelper {
                 }
 
                 // Headless callers have no checkbox to enable migration (its static default is false).
-                if (mergeResult.mergedCalibrations.isPresent() &&
-                    (!callbacks.isInteractive() || MigrateSettingsCheckboxState.isMigrationNeeded)) {
+                if (startCalibrationRestoreIfSelected(mergeResult, callbacks)) {
                     if (!backUpCalibrationsInfo(
                         mergeResult.mergedCalibrations.get(),
                         getFileNameWithoutExtension(timestampFileNameComponent, "merged_to_write"),
@@ -543,9 +583,69 @@ public class CalibrationsHelper {
         }
     }
 
+    static boolean prepareCalibrationsForMigration(
+        final BinaryProtocol binaryProtocol,
+        @Nullable final IniFileModel previousIni,
+        final UpdateOperationCallbacks callbacks
+    ) {
+        try {
+            final String signature = BinaryProtocol.getSignature(binaryProtocol.getStream());
+            if (signature == null) {
+                callbacks.logLine("Cannot verify calibration layout after firmware update.");
+                return false;
+            }
+            final IniFileModel updatedIni = BinaryProtocol.iniFileProvider.provide(signature);
+            if (previousIni != null && calibrationLayoutsMatch(previousIni.getSignature(), updatedIni.getSignature())) {
+                return true;
+            }
+            // [tag:post_flash_layout_reset] #10590: equal sizes/versions can hide changed offsets;
+            // reset via a metadata-only connection before reading the destination for migration.
+            callbacks.logLine("Calibration layout changed or no tune was saved; resetting to firmware defaults before migration.");
+            if (!rewriteConfiguration(binaryProtocol)) {
+                callbacks.logLine("Failed to reset calibration; tune migration stopped.");
+                return false;
+            }
+            return true;
+        } catch (IOException | IniNotFoundException e) {
+            callbacks.logLine("Failed to prepare calibration for migration: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean prepareCalibrationsForMigration(
+        final String port,
+        @Nullable final IniFileModel previousIni,
+        final UpdateOperationCallbacks callbacks,
+        final ConnectivityContext connectivityContext
+    ) {
+        return prepareCalibrationsForMigration(
+            () -> BinaryProtocolExecutor.executeWithSuspendedPortScanner(
+                port, callbacks,
+                bp -> prepareCalibrationsForMigration(bp, previousIni, callbacks),
+                false, connectivityContext, "prepareCalibrationsForMigration", false),
+            () -> {
+                callbacks.logLine("Retrying calibration preparation after firmware update...");
+                BinaryProtocol.sleep(5_000);
+            });
+    }
+
+    static boolean prepareCalibrationsForMigration(final Supplier<Boolean> prepare, final Runnable beforeRetry) {
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            if (attempt > 1) {
+                beforeRetry.run();
+            }
+            if (prepare.get()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static boolean rollbackLayoutsMatch(final CalibrationsInfo before, final CalibrationsInfo after) {
-        final String beforeSignature = before.getIniFile().getSignature();
-        final String afterSignature = after.getIniFile().getSignature();
+        return calibrationLayoutsMatch(before.getIniFile().getSignature(), after.getIniFile().getSignature());
+    }
+
+    private static boolean calibrationLayoutsMatch(final String beforeSignature, final String afterSignature) {
         final RusEfiSignature beforeParsed = SignatureHelper.parse(beforeSignature);
         final RusEfiSignature afterParsed = SignatureHelper.parse(afterSignature);
         if (beforeParsed == null || afterParsed == null
@@ -565,6 +665,7 @@ public class CalibrationsHelper {
     ) {
         if (rollbackLayoutsMatch(before, after)) {
             callbacks.logLine("Calibration layout is unchanged; restoring the pre-rollback tune.");
+            callbacks.updateFirmwareProgress(UpdateOperationCallbacks.FirmwareUpdateStage.CALIBRATION_RESTORE, 0);
             if (!CalibrationsUpdater.INSTANCE.updateCalibrations(
                 ecuPort.port,
                 before.withAllPagesToWrite(),
@@ -593,18 +694,11 @@ public class CalibrationsHelper {
         final boolean reset = BinaryProtocolExecutor.executeWithSuspendedPortScanner(
             ecuPort.port,
             callbacks,
-            binaryProtocol -> {
-                final byte[] response = binaryProtocol.executeCommand(
-                    Integration.TS_EXECUTE,
-                    BinaryProtocol.getTextCommandBytesOnlyText("rewriteconfig"),
-                    "rewriteconfig");
-                return response != null
-                    && response.length == 1
-                    && response[0] == (byte) Integration.TS_RESPONSE_OK;
-            },
+            CalibrationsHelper::rewriteConfiguration,
             false,
             connectivityContext,
-            "rewriteconfig");
+            "rewriteconfig",
+            false);
         if (!reset) {
             callbacks.logLine("Failed to reset calibration after firmware rollback.");
             return false;
@@ -615,6 +709,15 @@ public class CalibrationsHelper {
             callbacks,
             getFileNameWithoutExtension(timestampFileNameComponent, "rollback_defaults_from_ecu"),
             connectivityContext).isPresent();
+    }
+
+    private static boolean rewriteConfiguration(final BinaryProtocol binaryProtocol) {
+        final byte[] response = binaryProtocol.executeCommand(
+            Integration.TS_EXECUTE,
+            BinaryProtocol.getTextCommandBytesOnlyText("rewriteconfig"),
+            "rewriteconfig");
+        return response != null && response.length == 1
+            && response[0] == (byte) Integration.TS_RESPONSE_OK;
     }
 
     /**
@@ -645,6 +748,7 @@ public class CalibrationsHelper {
         final ConnectivityContext connectivityContext
     ) {
         AutoupdateUtil.assertNotAwtThread();
+        callbacks.updateFirmwareProgress(UpdateOperationCallbacks.FirmwareUpdateStage.CALIBRATION_FINALIZE, 0);
 
         final Optional<CalibrationsInfo> prev = lastEcuCalibrations;
         if (!prev.isPresent()) {
@@ -666,6 +770,10 @@ public class CalibrationsHelper {
             return RestoreResult.FAILED;
         }
         final String newEcuPort = ecuPorts.get(0).port;
+
+        if (!prepareCalibrationsForMigration(newEcuPort, prev.get().getIniFile(), callbacks, connectivityContext)) {
+            return RestoreResult.FAILED;
+        }
 
         final String timestamp = DATE_FORMAT.format(new Date());
         Optional<CalibrationsInfo> freshCalibrations = Optional.empty();
@@ -698,6 +806,7 @@ public class CalibrationsHelper {
             callbacks.logLine("No settings changes were produced by migration - nothing to write.");
             return mergeResult.failedFields.isEmpty() ? RestoreResult.COMPLETE : RestoreResult.WARNING;
         }
+        callbacks.updateFirmwareProgress(UpdateOperationCallbacks.FirmwareUpdateStage.CALIBRATION_RESTORE, 0);
         if (!CalibrationsUpdater.INSTANCE.updateCalibrations(
             newEcuPort,
             mergeResult.mergedCalibrations.get(),
@@ -878,7 +987,9 @@ public class CalibrationsHelper {
                     pageIdentifier,
                     new ConfigurationImageWithMeta(
                         new ConfigurationImageMetaVersion0_0(secondaryPageSize, signature),
-                        content
+                        content,
+                        // [tag:image_byte_order] same order as the main page
+                        image.getConfigurationImage().getByteOrder()
                     )
                 );
             }
@@ -999,6 +1110,16 @@ public class CalibrationsHelper {
         final UpdateOperationCallbacks callbacks,
         final LinkManager.EcuCompatibilityListener compatibilityListener
     ) {
+        return readCurrentCalibrationsWithoutSuspendingPortScanner(
+            port, callbacks, compatibilityListener, (signature, failedPort) -> {});
+    }
+
+    public static Optional<CalibrationsInfo> readCurrentCalibrationsWithoutSuspendingPortScanner(
+        final String port,
+        final UpdateOperationCallbacks callbacks,
+        final LinkManager.EcuCompatibilityListener compatibilityListener,
+        final LinkManager.MissingIniListener missingIniListener
+    ) {
         return BinaryProtocolExecutor.execute(
             port,
             callbacks,
@@ -1014,7 +1135,8 @@ public class CalibrationsHelper {
             Optional.empty(),
             true,
             "readCalibrationsInfo",
-            compatibilityListener);
+            compatibilityListener,
+            missingIniListener);
     }
 
     public static Optional<CalibrationsInfo> readAndBackupCurrentCalibrationsWithSuspendedPortScanner(
@@ -1246,13 +1368,15 @@ public class CalibrationsHelper {
 
     private static Map<Integer, ConfigurationImageWithMeta> clonePages(CalibrationsInfo calibrations) {
         final Map<Integer, ConfigurationImageWithMeta> result = new TreeMap<>();
-        calibrations.getPages().forEach((page, imageWithMeta) -> result.put(
-            page,
-            new ConfigurationImageWithMeta(
+        // [tag:image_byte_order] migrated values are written into these copies
+        calibrations.getPages().forEach((page, imageWithMeta) -> {
+            final ConfigurationImage copy = imageWithMeta.getConfigurationImage().clone();
+            result.put(page, new ConfigurationImageWithMeta(
                 imageWithMeta.getMeta(),
-                imageWithMeta.getConfigurationImage().getContent().clone()
-            )
-        ));
+                copy.getContent(),
+                copy.getByteOrder()
+            ));
+        });
         return result;
     }
 

@@ -1,12 +1,17 @@
 package com.rusefi.ui.widgets.tune;
 
+import com.opensr5.ConfigurationImageTestHelper;
 import com.opensr5.ConfigurationImage;
 import com.opensr5.ConfigurationImageGetterSetter;
+import com.opensr5.ini.IniFileMetaInfoImpl;
 import com.opensr5.ini.IniFileModel;
+import com.opensr5.ini.RawIniFile;
 import com.opensr5.ini.TableModel;
 import com.opensr5.ini.field.ArrayIniField;
 import com.rusefi.config.FieldType;
 import com.rusefi.core.preferences.storage.Node;
+import com.rusefi.ini.reader.IniFileReaderUtil;
+import com.rusefi.ini.reader.IniParsingException;
 import org.junit.jupiter.api.Test;
 
 import javax.swing.*;
@@ -22,6 +27,7 @@ import java.beans.XMLDecoder;
 import java.beans.XMLEncoder;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -39,7 +45,7 @@ public class TuningTableViewTest {
     public void popupTriggerOpensOnlyFromCornerHeader() throws Exception {
         assumeFalse(GraphicsEnvironment.isHeadless());
         SwingUtilities.invokeAndWait(() -> {
-            TuningTableView view = editableView(false, new ConfigurationImage(4));
+            TuningTableView view = editableView(false, ConfigurationImageTestHelper.newLittleEndian(4));
             JFrame frame = new JFrame("Table orientation menu test");
             try {
                 frame.add(view.getContent());
@@ -73,8 +79,8 @@ public class TuningTableViewTest {
             ArrayIniField timing = new ArrayIniField("timing", 0, FieldType.UINT8, 3, 2, "", 1, "0", "255", "0");
             ArrayIniField rpm = new ArrayIniField("rpm", 0, FieldType.UINT16, 3, 1, "RPM", 1, "0", "8000", "0");
             ArrayIniField load = new ArrayIniField("load", 6, FieldType.UINT16, 1, 2, "kPa", 1, "0", "300", "0");
-            ConfigurationImage timingImage = new ConfigurationImage(6);
-            ConfigurationImage axisImage = new ConfigurationImage(10);
+            ConfigurationImage timingImage = ConfigurationImageTestHelper.newLittleEndian(6);
+            ConfigurationImage axisImage = ConfigurationImageTestHelper.newLittleEndian(10);
             ConfigurationImageGetterSetter.setArrayValues(timing, timingImage,
                 new Double[][]{{11.0, 22.0, 33.0}, {44.0, 55.0, 66.0}});
             ConfigurationImageGetterSetter.setArrayValues(rpm, axisImage,
@@ -87,6 +93,8 @@ public class TuningTableViewTest {
             when(definition.getZBinsConstant()).thenReturn("timing");
             when(definition.getXBinsConstant()).thenReturn("rpm");
             when(definition.getYBinsConstant()).thenReturn("load");
+            when(definition.getXLabel()).thenReturn("RPM");
+            when(definition.getYLabel()).thenReturn("Load");
             when(ini.findIniField("timing")).thenReturn(Optional.of(timing));
             when(ini.findIniField("rpm")).thenReturn(Optional.of(rpm));
             when(ini.findIniField("load")).thenReturn(Optional.of(load));
@@ -125,6 +133,14 @@ public class TuningTableViewTest {
             assertArrayEquals(originalTiming, timingImage.getContent(), "Display options do not edit the tune");
             assertArrayEquals(originalAxes, axisImage.getContent());
             assertEquals(3, orientationChanges.get());
+
+            TuningTableView mixedPages = new TuningTableView("Ignition timing", true, new Node());
+            mixedPages.displayTable(ini, "ignition", timingImage, axisImage, axisImage.clone());
+            JTable mixedTable = findTable(mixedPages.getContent());
+            assertEquals("1000", mixedTable.getColumnName(1));
+            ((JCheckBoxMenuItem) mixedPages.orientationMenuFor(0).getComponent(0)).doClick(0);
+            assertEquals("40", mixedTable.getColumnName(1), "flipping keeps the Y-axis image");
+            assertEquals("6000", mixedTable.getValueAt(0, 0), "flipping keeps the X-axis image");
 
             table.setValueAt("77", 0, 1);
             table.setValueAt("88", 2, 2);
@@ -173,6 +189,184 @@ public class TuningTableViewTest {
         });
     }
 
+    /** The corner names the row axis, then the column axis, from the table's INI xyLabels. */
+    @Test
+    public void cornerNamesTheTableAxesFromTheIni() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            IniFileModel ini = mock(IniFileModel.class);
+            TableModel idle = axisTable(ini, "idle");
+            when(idle.getXLabel()).thenReturn("\"Coolant\"");
+            when(idle.getYLabel()).thenReturn("\"RPM\"");
+
+            Node settings = new Node();
+            TuningTableView view = new TuningTableView("Idle", false, settings);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(10);
+            view.displayTable(ini, "idle", image, image);
+            JTable table = findTable(view.getContent());
+            assertEquals("RPM \\ Coolant", table.getColumnName(0), "rows are RPM, columns are coolant");
+
+            ((JCheckBoxMenuItem) view.orientationMenuFor(0).getComponent(0)).doClick();
+            assertEquals("Coolant \\ RPM", table.getColumnName(0), "flipping swaps the corner too");
+
+            TableModel unlabelled = axisTable(ini, "tpsTps");
+            when(unlabelled.getXBinsChannel()).thenReturn("tpsFrom");
+            when(unlabelled.getYBinsChannel()).thenReturn("tpsTo");
+            when(unlabelled.getYLabel()).thenReturn("\"\"");
+            TuningTableView other = new TuningTableView("TPS/TPS", false, new Node());
+            other.displayTable(ini, "tpsTps", image, image);
+            assertEquals("tpsTo \\ tpsFrom", findTable(other.getContent()).getColumnName(0),
+                "missing or empty labels fall back to the axis channel");
+
+            axisTable(ini, "bare");
+            TuningTableView bare = new TuningTableView("Bare", false, new Node());
+            bare.displayTable(ini, "bare", image, image);
+            assertEquals("bareY \\ bareX", findTable(bare.getContent()).getColumnName(0),
+                "without labels or channels the bins constants name the axes");
+        });
+    }
+
+    /**
+     * The VE table names its load axis with an expression that follows the fuel algorithm, the same
+     * chain as the real INI; the corner shows the chosen load, not the axis channel.
+     */
+    @Test
+    public void cornerResolvesExpressionAxisLabels() throws Exception, IniParsingException {
+        String text = "signature = \"test\"\n"
+            + "nPages = 1\npageSize = 20\npageReadCommand = \"R\"\nochBlockSize = 1\n"
+            + "[PcVariables]\n"
+            + "veAxisLabels = bits, U08, [0:1], \"MAP\", \"TPS\", \"Air Charge\", \"Lua\"\n"
+            + "veLoadSrc = scalar, U08, \"\", 1, 0, 0, 5, 0, noMsqSave\n"
+            + "[Constants]\npage = 1\n"
+            + "fuelAlgorithm = bits, U08, 0, [0:1], \"Speed Density\", \"MAF\", \"Alpha-N\", \"Lua\"\n"
+            + "veRpmBins = array, U16, 2, [3], \"RPM\", 1, 0, 0, 8000, 0\n"
+            + "veLoadBins = array, U16, 8, [2], \"kPa\", 1, 0, 0, 400, 0\n"
+            + "veTable = array, U08, 12, [3x2], \"%\", 1, 0, 0, 255, 0\n"
+            + "[ConstantsExtensions]\n"
+            + "defaultValue = veLoadSrc, 0\n"
+            + "maintainConstantValue = veLoadSrc, { fuelAlgorithm == 0 ? 0 : fuelAlgorithm == 2 ? 1 : fuelAlgorithm == 1 ? 2 : 3 }\n"
+            + "[TableEditor]\n"
+            + "table = veTableTbl, veTableMap, \"VE\", 1\n"
+            + "xyLabels = \"RPM\", {bitStringValue(veAxisLabels, veLoadSrc)}\n"
+            + "xBins = veRpmBins, RPMValue\n"
+            + "yBins = veLoadBins, veTableYAxisDisplay\n"
+            + "zBins = veTable\n";
+        RawIniFile lines = IniFileReaderUtil.read(new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)));
+        IniFileModel ini = IniFileReaderUtil.readIniFile(lines, "synthetic.ini", new IniFileMetaInfoImpl(lines));
+
+        SwingUtilities.invokeAndWait(() -> {
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(20);
+            TuningTableView view = new TuningTableView("VE", false, new Node());
+            view.displayTable(ini, "veTableTbl", image, image);
+            JTable table = findTable(view.getContent());
+            assertEquals("MAP \\ RPM", table.getColumnName(0), "Speed Density loads by MAP");
+
+            image.getContent()[0] = 2;
+            view.displayTable(ini, "veTableTbl", image, image);
+            assertEquals("TPS \\ RPM", table.getColumnName(0), "Alpha-N loads by TPS");
+        });
+    }
+
+    /**
+     * Users with regional settings type a comma as the decimal separator: cells, the cell editor,
+     * axis values, the delta field, the = dialog and the comma key.
+     */
+    @Test
+    public void commaDecimalSeparator() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            AtomicReference<String> dialogText = new AtomicReference<>();
+            TuningTableView view = new TuningTableView("Comma") {
+                @Override
+                protected int showConfirmDialog(JPanel panel) {
+                    for (Component component : panel.getComponents()) {
+                        if (component instanceof JTextField) {
+                            ((JTextField) component).setText(dialogText.get());
+                        }
+                    }
+                    return JOptionPane.OK_OPTION;
+                }
+            };
+            IniFileModel ini = mock(IniFileModel.class);
+            TableModel definition = mock(TableModel.class);
+            ArrayIniField z = new ArrayIniField("z", 0, FieldType.UINT8, 2, 2, "", 0.1, "0", "25", "1");
+            ArrayIniField x = new ArrayIniField("x", 4, FieldType.UINT16, 2, 1, "", 0.5, "0", "1000", "1");
+            ArrayIniField y = new ArrayIniField("y", 8, FieldType.UINT16, 1, 2, "", 0.5, "0", "1000", "1");
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(12);
+            ConfigurationImageGetterSetter.setArrayValues(z, image, new Double[][]{{1.0, 2.0}, {3.0, 4.0}});
+            ConfigurationImageGetterSetter.setArrayValues(x, image, new Double[][]{{100.0, 200.0}});
+            ConfigurationImageGetterSetter.setArrayValues(y, image, new Double[][]{{10.0}, {20.0}});
+            when(ini.getTable("table")).thenReturn(definition);
+            when(definition.getZBinsConstant()).thenReturn("z");
+            when(definition.getXBinsConstant()).thenReturn("x");
+            when(definition.getYBinsConstant()).thenReturn("y");
+            when(ini.findIniField("z")).thenReturn(Optional.of(z));
+            when(ini.findIniField("x")).thenReturn(Optional.of(x));
+            when(ini.findIniField("y")).thenReturn(Optional.of(y));
+            view.displayTable(ini, "table", image, image);
+            JTable table = findTable(view.getContent());
+            // Table row 0 is the top row, the last Y bin: data row 1.
+
+            table.setValueAt("2,5", 0, 1);
+            assertEquals(2.5, ConfigurationImageGetterSetter.getArrayValues(z, image)[1][0], 0.001, "cell");
+
+            table.setValueAt("12,5", 1, 0);
+            assertEquals(12.5, ConfigurationImageGetterSetter.getArrayValues(y, image)[0][0], 0.001, "Y axis");
+
+            table.changeSelection(1, 1, false, false);
+            findTextField(view.getContent(), "0.5").setText("0,5");
+            findButton(view.getContent(), "Up").doClick();
+            assertEquals(1.5, ConfigurationImageGetterSetter.getArrayValues(z, image)[0][0], 0.001, "delta");
+
+            table.changeSelection(1, 2, false, false);
+            dialogText.set("7,5");
+            findButton(view.getContent(), "=").doClick();
+            assertEquals(7.5, ConfigurationImageGetterSetter.getArrayValues(z, image)[0][1], 0.001, "= dialog");
+
+            table.changeSelection(0, 2, false, false);
+            assertTrue(table.editCellAt(0, 2));
+            ((JTextField) table.getEditorComponent()).setText("2,5");
+            assertTrue(table.getCellEditor().stopCellEditing(), "the editor accepts a comma");
+            assertEquals(2.5, ConfigurationImageGetterSetter.getArrayValues(z, image)[1][1], 0.001, "editor");
+
+            // The comma key types the decimal point into a multi-cell entry, like the period.
+            table.changeSelection(0, 1, false, false);
+            table.changeSelection(0, 2, false, true);
+            pressKey(table, "typed 3");
+            pressKey(table, "typed ,");
+            pressKey(table, "typed 5");
+            Double[][] typed = ConfigurationImageGetterSetter.getArrayValues(z, image);
+            assertEquals(3.5, typed[1][0], 0.001, "comma key");
+            assertEquals(3.5, typed[1][1], 0.001, "comma key");
+            pressKey(table, "typed ,");
+            assertEquals(3.5, ConfigurationImageGetterSetter.getArrayValues(z, image)[1][0], 0.001,
+                "a second separator is ignored");
+
+            table.getTableHeader().setSize(300, 30);
+            Rectangle header = table.getTableHeader().getHeaderRect(2);
+            table.getTableHeader().dispatchEvent(new MouseEvent(table.getTableHeader(), MouseEvent.MOUSE_CLICKED,
+                System.currentTimeMillis(), 0, header.x + 5, 10, 2, false, MouseEvent.BUTTON1));
+            JTextField axisEditor = findTextField(table.getTableHeader(), "200");
+            assertNotNull(axisEditor);
+            axisEditor.setText("150,5");
+            pressKey(axisEditor, "ENTER");
+            assertEquals(150.5, ConfigurationImageGetterSetter.getArrayValues(x, image)[0][1], 0.001, "X axis");
+        });
+    }
+
+    private static TableModel axisTable(IniFileModel ini, String name) {
+        TableModel definition = mock(TableModel.class);
+        ArrayIniField z = new ArrayIniField(name + "Z", 0, FieldType.UINT8, 3, 2, "", 1, "0", "255", "0");
+        ArrayIniField x = new ArrayIniField(name + "X", 0, FieldType.UINT16, 3, 1, "", 1, "0", "8000", "0");
+        ArrayIniField y = new ArrayIniField(name + "Y", 6, FieldType.UINT16, 1, 2, "", 1, "0", "8000", "0");
+        when(ini.getTable(name)).thenReturn(definition);
+        when(definition.getZBinsConstant()).thenReturn(z.getName());
+        when(definition.getXBinsConstant()).thenReturn(x.getName());
+        when(definition.getYBinsConstant()).thenReturn(y.getName());
+        when(ini.findIniField(z.getName())).thenReturn(Optional.of(z));
+        when(ini.findIniField(x.getName())).thenReturn(Optional.of(x));
+        when(ini.findIniField(y.getName())).thenReturn(Optional.of(y));
+        return definition;
+    }
+
     private Node roundTrip(Node node) {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (XMLEncoder encoder = new XMLEncoder(bytes)) {
@@ -192,8 +386,8 @@ public class TuningTableViewTest {
             ArrayIniField timing = new ArrayIniField("timing", 0, FieldType.UINT8, 3, 2, "", 1, "0", "255", "0");
             ArrayIniField rpm = new ArrayIniField("rpm", 0, FieldType.UINT16, 3, 1, "RPM", 1, "0", "8000", "0");
             ArrayIniField load = new ArrayIniField("load", 6, FieldType.UINT16, 1, 2, "kPa", 1, "0", "300", "0");
-            ConfigurationImage timingImage = new ConfigurationImage(6);
-            ConfigurationImage axisImage = new ConfigurationImage(10);
+            ConfigurationImage timingImage = ConfigurationImageTestHelper.newLittleEndian(6);
+            ConfigurationImage axisImage = ConfigurationImageTestHelper.newLittleEndian(10);
             ConfigurationImageGetterSetter.setArrayValues(timing, timingImage,
                 new Double[][]{{11.0, 22.0, 33.0}, {44.0, 55.0, 66.0}});
             ConfigurationImageGetterSetter.setArrayValues(rpm, axisImage,
@@ -204,6 +398,8 @@ public class TuningTableViewTest {
             when(definition.getZBinsConstant()).thenReturn("timing");
             when(definition.getXBinsConstant()).thenReturn("rpm");
             when(definition.getYBinsConstant()).thenReturn("load");
+            when(definition.getXLabel()).thenReturn("RPM");
+            when(definition.getYLabel()).thenReturn("Load");
             when(ini.findIniField("timing")).thenReturn(Optional.of(timing));
             when(ini.findIniField("rpm")).thenReturn(Optional.of(rpm));
             when(ini.findIniField("load")).thenReturn(Optional.of(load));
@@ -247,7 +443,7 @@ public class TuningTableViewTest {
     @Test
     public void testKeyboardEntryModes() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             JTable table = findTable(editableView(false, image).getContent());
             table.changeSelection(0, 1, false, false);
             pressKey(table, "ENTER");
@@ -273,7 +469,7 @@ public class TuningTableViewTest {
     public void testReplacementCommitsWithArrowsAndRetainsCellOnEnter() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             for (String key : new String[]{"ENTER", "shift ENTER", "LEFT", "RIGHT", "UP", "DOWN", "TAB", "shift TAB"}) {
-                ConfigurationImage image = new ConfigurationImage(4);
+                ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
                 TuningTableView view = editableView(false, image);
                 AtomicInteger edits = new AtomicInteger();
                 view.setOnEdit(edits::incrementAndGet);
@@ -295,7 +491,7 @@ public class TuningTableViewTest {
     @Test
     public void testTextEditingKeepsHorizontalCaretNavigation() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             JTable table = findTable(editableView(false, image).getContent());
             table.changeSelection(0, 1, false, false);
             pressKey(table, "F2");
@@ -322,7 +518,7 @@ public class TuningTableViewTest {
         SwingUtilities.invokeAndWait(() -> {
             for (boolean textEditing : new boolean[]{false, true}) {
                 for (String value : new String[]{"65", "", "bad", "NaN", "Infinity"}) {
-                    ConfigurationImage image = new ConfigurationImage(4);
+                    ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
                     TuningTableView view = editableView(false, image);
                     AtomicInteger edits = new AtomicInteger();
                     view.setOnEdit(edits::incrementAndGet);
@@ -347,7 +543,7 @@ public class TuningTableViewTest {
     @Test
     public void testMovingFocusIntoEditorDoesNotAcceptReplacement() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             JTable table = findTable(editableView(false, image).getContent());
             table.changeSelection(0, 1, false, false);
             pressKey(table, "typed 6");
@@ -363,7 +559,7 @@ public class TuningTableViewTest {
     @Test
     public void testSelectedCellsAcceptDigitsImmediatelyAndEscapeDoesNotUndo() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             TuningTableView view = editableView(false, image);
             AtomicInteger edits = new AtomicInteger();
             view.setOnEdit(edits::incrementAndGet);
@@ -395,7 +591,7 @@ public class TuningTableViewTest {
     @Test
     public void testPlusMinusAdjustByOneRegardlessOfPrecision() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(16);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(16);
             ArrayIniField field = new ArrayIniField("zBins", 0, FieldType.FLOAT, 2, 2, "", 1, "-100", "100", "2");
             TuningTableView view = editableView(false, image, field);
             JTable table = findTable(view.getContent());
@@ -421,7 +617,7 @@ public class TuningTableViewTest {
     @Test
     public void testPlusMinusAdjustSelectionSkipAxesAndResetBulkEntry() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             TuningTableView view = editableView(false, image);
             JTable table = findTable(view.getContent());
             AtomicInteger edits = new AtomicInteger();
@@ -459,7 +655,7 @@ public class TuningTableViewTest {
     public void testPlusMinusRemainTextDuringPendingReplacement() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             for (String sign : new String[]{"+", "-"}) {
-                ConfigurationImage image = new ConfigurationImage(16);
+                ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(16);
                 ArrayIniField field = new ArrayIniField("zBins", 0, FieldType.FLOAT, 2, 2, "", 1, "-100", "100", "1");
                 TuningTableView view = editableView(false, image, field);
                 JTable table = findTable(view.getContent());
@@ -483,7 +679,7 @@ public class TuningTableViewTest {
     @Test
     public void testDecimalReplacementAndSelectedCellEntry() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(16);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(16);
             ArrayIniField field = new ArrayIniField("zBins", 0, FieldType.FLOAT, 2, 2, "", 1, "0", "100", "1");
             JTable table = findTable(editableView(false, image, field).getContent());
             table.changeSelection(0, 1, false, false);
@@ -511,7 +707,7 @@ public class TuningTableViewTest {
     @Test
     public void testDeleteAndBackspaceStartEmptyPendingEditsAndSpaceDoesNotEdit() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             JTable table = findTable(editableView(false, image).getContent());
             table.changeSelection(0, 1, false, false);
             pressKey(table, "SPACE");
@@ -535,7 +731,7 @@ public class TuningTableViewTest {
     @Test
     public void testNavigationStaysInValueGridAndPreservesColumnAtRowEndpoints() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            JTable table = findTable(editableView(false, new ConfigurationImage(4)).getContent());
+            JTable table = findTable(editableView(false, ConfigurationImageTestHelper.newLittleEndian(4)).getContent());
             table.changeSelection(0, 1, false, false);
             pressKey(table, "LEFT");
             pressKey(table, "UP");
@@ -557,7 +753,7 @@ public class TuningTableViewTest {
     @Test
     public void testLoadingTableCancelsPendingValueAndResetsSelectionEntry() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage original = new ConfigurationImage(4);
+            ConfigurationImage original = ConfigurationImageTestHelper.newLittleEndian(4);
             TuningTableView view = editableView(false, original);
             JTable table = findTable(view.getContent());
             table.changeSelection(0, 1, false, false);
@@ -568,7 +764,7 @@ public class TuningTableViewTest {
             when(ini.getTable("table")).thenReturn(definition);
             when(definition.getZBinsConstant()).thenReturn("zBins");
             when(ini.findIniField("zBins")).thenReturn(Optional.of(field));
-            ConfigurationImage next = new ConfigurationImage(new byte[]{10, 20, 30, 40});
+            ConfigurationImage next = ConfigurationImageTestHelper.newLittleEndian(new byte[]{10, 20, 30, 40});
             view.displayTable(ini, "table", next);
             assertFalse(table.isEditing());
             assertEquals(-1, table.getSelectedRow());
@@ -588,7 +784,7 @@ public class TuningTableViewTest {
     @Test
     public void testReadOnlyTableRejectsNumericAndSelectionEntry() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             JTable table = findTable(editableView(true, image).getContent());
             for (boolean multiple : new boolean[]{false, true}) {
                 table.setRowSelectionInterval(0, multiple ? 1 : 0);
@@ -615,7 +811,7 @@ public class TuningTableViewTest {
     public void testKeyboardFocusWithRealEvents() throws Exception {
         assumeTrue(Boolean.getBoolean("rusefi.test.keyboardFocus"),
             "Opt in with a dedicated display for native keyboard events");
-        ConfigurationImage image = new ConfigurationImage(4);
+        ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
         AtomicReference<JFrame> window = new AtomicReference<>();
         AtomicReference<JTable> grid = new AtomicReference<>();
         AtomicReference<JButton> outside = new AtomicReference<>();
@@ -752,11 +948,12 @@ public class TuningTableViewTest {
     @Test
     public void testPlainWheelAdjustsSelection() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             TuningTableView view = editableView(false, image);
             AtomicInteger edits = new AtomicInteger();
             view.setOnEdit(edits::incrementAndGet);
             JTable table = findTable(view.getContent());
+            clickInto(table);
             table.setRowSelectionInterval(0, 0);
             table.setColumnSelectionInterval(1, 2);
             MouseWheelEvent event = new MouseWheelEvent(table, MouseEvent.MOUSE_WHEEL,
@@ -784,14 +981,82 @@ public class TuningTableViewTest {
     }
 
     @Test
+    public void testWheelOverAnUnclickedTableScrollsThePage() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
+            TuningTableView view = editableView(false, image);
+            JTable table = findTable(view.getContent());
+            JScrollPane page = pageAbove(view.getContent());
+            table.changeSelection(0, 1, false, false);
+            MouseWheelEvent event = wheelEvent(table, 1, 0);
+            table.dispatchEvent(event);
+            assertTrue(event.isConsumed(), "The page took the wheel");
+            assertArrayEquals(new byte[]{1, 2, 3, 4}, image.getContent(), "Scrolling past the table keeps its values");
+            int scrolled = page.getViewport().getViewPosition().y;
+            assertTrue(scrolled > 0, "The page scrolled");
+
+            // A grid wider than the window scrolls sideways; a plain wheel turn still moves the page.
+            JScrollPane grid = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, table);
+            grid.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS);
+            // As a shown window would revalidate: the grid then grows by its scroll bar.
+            com.rusefi.ui.util.SwingUtil.invalidateTree(page);
+            layOut(page);
+            assertTrue(grid.getHorizontalScrollBar().isVisible());
+            table.dispatchEvent(wheelEvent(table, 1, 0));
+            assertTrue(page.getViewport().getViewPosition().y > scrolled, "The page scrolled further");
+            scrolled = page.getViewport().getViewPosition().y;
+
+            clickInto(table);
+            wheel(table, 1, 0);
+            assertArrayEquals(new byte[]{1, 2, 2, 4}, image.getContent(), "After a click the wheel edits");
+            assertEquals(scrolled, page.getViewport().getViewPosition().y, "Editing does not scroll the page");
+
+            tableMouse(table).mouseExited(mouseAt(table, MouseEvent.MOUSE_EXITED, -5, -5));
+            table.dispatchEvent(wheelEvent(table, -1, 0));
+            assertArrayEquals(new byte[]{1, 2, 2, 4}, image.getContent(), "Leaving the table ends wheel editing");
+            assertTrue(page.getViewport().getViewPosition().y < scrolled, "The page scrolled back up");
+
+            clickInto(table);
+            tableMouse(table).mouseExited(mouseAt(table, MouseEvent.MOUSE_EXITED, 10, 10));
+            wheel(table, -1, 0);
+            assertArrayEquals(new byte[]{1, 2, 3, 4}, image.getContent(), "Moving onto the cell editor keeps wheel editing");
+
+            for (java.awt.event.FocusListener listener : table.getFocusListeners()) {
+                listener.focusLost(new FocusEvent(table, FocusEvent.FOCUS_LOST, false, new JButton()));
+            }
+            table.dispatchEvent(wheelEvent(table, 1, 0));
+            assertArrayEquals(new byte[]{1, 2, 3, 4}, image.getContent(), "Focus elsewhere ends wheel editing");
+        });
+    }
+
+    private static TuningTableView.TableMouse tableMouse(JTable table) {
+        for (java.awt.event.MouseListener listener : table.getMouseListeners()) {
+            if (listener instanceof TuningTableView.TableMouse) {
+                return (TuningTableView.TableMouse) listener;
+            }
+        }
+        throw new AssertionError("No table mouse handler");
+    }
+
+    private static MouseEvent mouseAt(JTable table, int id, int x, int y) {
+        return new MouseEvent(table, id, System.currentTimeMillis(), 0, x, y, 1, false, MouseEvent.BUTTON1);
+    }
+
+    /** What a click in the grid does to wheel handling; Swing doesn't deliver mouse events to undisplayed tables. */
+    private static void clickInto(JTable table) {
+        tableMouse(table).mousePressed(mouseAt(table, MouseEvent.MOUSE_PRESSED, 10, 10));
+    }
+
+    @Test
     public void testWheelUsesPrecisionAndShiftThreeSteps() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(16);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(16);
             ArrayIniField field = new ArrayIniField("zBins", 0, FieldType.FLOAT, 2, 2, "", 1, "0", "100", "1");
             TuningTableView view = editableView(false, image, field);
             AtomicInteger edits = new AtomicInteger();
             view.setOnEdit(edits::incrementAndGet);
             JTable table = findTable(view.getContent());
+            clickInto(table);
             table.setRowSelectionInterval(0, 0);
             table.setColumnSelectionInterval(0, 2);
             wheel(table, -3, 0);
@@ -831,8 +1096,8 @@ public class TuningTableViewTest {
             ArrayIniField z = new ArrayIniField("z", 0, FieldType.UINT8, 2, 2, "", 1, "0", "255", "0");
             ArrayIniField x = new ArrayIniField("x", 2, FieldType.UINT16, 2, 1, "", 0.5, "0", "1000", "1");
             ArrayIniField y = new ArrayIniField("y", 8, FieldType.UINT16, 1, 2, "", 0.5, "0", "1000", "1");
-            ConfigurationImage zImage = new ConfigurationImage(4);
-            ConfigurationImage axisImage = new ConfigurationImage(16);
+            ConfigurationImage zImage = ConfigurationImageTestHelper.newLittleEndian(4);
+            ConfigurationImage axisImage = ConfigurationImageTestHelper.newLittleEndian(16);
             ConfigurationImageGetterSetter.setArrayValues(z, zImage, new Double[][]{{1.0, 2.0}, {3.0, 4.0}});
             ConfigurationImageGetterSetter.setArrayValues(x, axisImage, new Double[][]{{100.0, 200.0}});
             ConfigurationImageGetterSetter.setArrayValues(y, axisImage, new Double[][]{{10.0}, {20.0}});
@@ -861,7 +1126,7 @@ public class TuningTableViewTest {
             inlineAxis.setText("175.25");
             pressKey(inlineAxis, "ENTER");
             assertFalse(inlineAxis.isVisible());
-            ConfigurationImage expected = new ConfigurationImage(originalAxes.clone());
+            ConfigurationImage expected = ConfigurationImageTestHelper.newLittleEndian(originalAxes.clone());
             ConfigurationImageGetterSetter.setArrayValues(x, expected, new Double[][]{{175.25, 200.0}});
             assertArrayEquals(expected.getContent(), axisImage.getContent());
             double encodedX = ConfigurationImageGetterSetter.getArrayValues(x, expected)[0][0];
@@ -1000,7 +1265,7 @@ public class TuningTableViewTest {
         ArrayIniField zField = new ArrayIniField("zBins", 0, FieldType.FLOAT, 1, 1, "", 1, "0", "100", "1");
         when(iniFile.findIniField("zBins")).thenReturn(Optional.of(zField));
 
-        view.displayTable(iniFile, "newTable", new ConfigurationImage(new byte[100]));
+        view.displayTable(iniFile, "newTable", ConfigurationImageTestHelper.newLittleEndian(new byte[100]));
 
         assertFalse(table.isCellSelected(0, 1), "Selection should be cleared on new table");
     }
@@ -1056,7 +1321,7 @@ public class TuningTableViewTest {
         IniFileModel iniFile = mock(IniFileModel.class);
         TableModel tableModel = mock(TableModel.class);
         ArrayIniField zField = new ArrayIniField("zBins", 0, FieldType.UINT8, 3, 2, "", 1, "0", "255", "0");
-        ConfigurationImage image = new ConfigurationImage(6);
+        ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(6);
         ConfigurationImageGetterSetter.setArrayValues(zField, image, new Double[][]{
             {40.0, 12.0, 81.0},
             {81.0, 12.0, 40.0}
@@ -1215,7 +1480,7 @@ public class TuningTableViewTest {
     public void testKeyboardEditWritesImageAndNavigatesValueCells() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             AtomicInteger edits = new AtomicInteger();
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             TuningTableView view = editableView(false, image);
             view.setOnEdit(edits::incrementAndGet);
             JTable table = findTable(view.getContent());
@@ -1263,7 +1528,7 @@ public class TuningTableViewTest {
     @Test
     public void testInvalidEditAndEscapeLeaveImageUntouched() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            ConfigurationImage image = new ConfigurationImage(4);
+            ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
             TuningTableView view = editableView(false, image);
             AtomicInteger edits = new AtomicInteger();
             view.setOnEdit(edits::incrementAndGet);
@@ -1292,7 +1557,7 @@ public class TuningTableViewTest {
     public void testAxesAndComparisonTablesCannotBeEdited() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             for (boolean viewMode : new boolean[]{false, true}) {
-                TuningTableView view = editableView(viewMode, new ConfigurationImage(4));
+                TuningTableView view = editableView(viewMode, ConfigurationImageTestHelper.newLittleEndian(4));
                 JTable table = findTable(view.getContent());
                 table.changeSelection(0, 0, false, false);
                 assertFalse(table.editCellAt(0, 0));
@@ -1311,7 +1576,7 @@ public class TuningTableViewTest {
     @Test
     public void testAxisHighlightFollowsActiveCellAndClearsWithSelection() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            JTable table = findTable(editableView(false, new ConfigurationImage(4)).getContent());
+            JTable table = findTable(editableView(false, ConfigurationImageTestHelper.newLittleEndian(4)).getContent());
             Color xNormal = headerBackground(table, 1);
             Color yNormal = cellBackground(table, 0, 0);
             table.changeSelection(0, 1, false, false);
@@ -1337,11 +1602,13 @@ public class TuningTableViewTest {
     public void testWheelMovesActiveCellAndStopsAtEdges() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
             for (boolean viewMode : new boolean[]{false, true}) {
-                ConfigurationImage image = new ConfigurationImage(4);
+                ConfigurationImage image = ConfigurationImageTestHelper.newLittleEndian(4);
                 TuningTableView view = editableView(viewMode, image);
                 AtomicInteger edits = new AtomicInteger();
                 view.setOnEdit(edits::incrementAndGet);
                 JTable table = findTable(view.getContent());
+                clickInto(table);
+                table.clearSelection();
                 wheel(table, 1);
                 assertEquals(-1, table.getSelectedRow());
 
@@ -1395,6 +1662,7 @@ public class TuningTableViewTest {
             JViewport viewport = (JViewport) table.getParent();
             viewport.setSize(300, table.getRowHeight() * 3);
             table.setSize(300, table.getRowHeight() * 30);
+            clickInto(table);
             table.changeSelection(0, 2, false, false);
             wheel(table, 10);
             assertTrue(table.isCellSelected(10, 2));
@@ -1410,11 +1678,46 @@ public class TuningTableViewTest {
     }
 
     private void wheel(JTable table, int rotation, int modifiers) {
-        MouseWheelEvent event = new MouseWheelEvent(table, MouseEvent.MOUSE_WHEEL,
-            System.currentTimeMillis(), modifiers, 10, 10, 0, false,
-            MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, rotation);
+        MouseWheelEvent event = wheelEvent(table, rotation, modifiers);
         table.dispatchEvent(event);
         assertTrue(event.isConsumed());
+    }
+
+    private static MouseWheelEvent wheelEvent(JTable table, int rotation, int modifiers) {
+        return new MouseWheelEvent(table, MouseEvent.MOUSE_WHEEL,
+            System.currentTimeMillis(), modifiers, 10, 10, 0, false,
+            MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, rotation);
+    }
+
+    /**
+     * Lays the table out below other settings in a scrolling page, as a calibration dialog does,
+     * with the page taller than its window.
+     */
+    private JScrollPane pageAbove(JComponent tableContent) {
+        JPanel page = new com.rusefi.ui.util.ScrollablePanel();
+        page.setLayout(new BoxLayout(page, BoxLayout.Y_AXIS));
+        JPanel settings = new JPanel();
+        // Tall enough to scroll several wheel steps: the grid itself is only as tall as its rows.
+        settings.setPreferredSize(new Dimension(300, 1000));
+        page.add(settings);
+        page.add(tableContent);
+        JScrollPane scroll = new JScrollPane(page);
+        scroll.setSize(300, 200);
+        layOut(scroll);
+        assertTrue(scroll.getVerticalScrollBar().isVisible(), "The page needs to scroll");
+        JScrollPane grid = (JScrollPane) SwingUtilities.getAncestorOfClass(JScrollPane.class, findTable(tableContent));
+        assertFalse(grid.getVerticalScrollBar().isVisible(), "The whole grid shows, as in a calibration dialog");
+        return scroll;
+    }
+
+    /** validate() does nothing without a displayed window, so lay the hierarchy out directly. */
+    private static void layOut(Component component) {
+        component.doLayout();
+        if (component instanceof Container) {
+            for (Component child : ((Container) component).getComponents()) {
+                layOut(child);
+            }
+        }
     }
 
     private TuningTableView editableView(boolean viewMode, ConfigurationImage image) {

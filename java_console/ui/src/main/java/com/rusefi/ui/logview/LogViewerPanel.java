@@ -269,7 +269,7 @@ public final class LogViewerPanel extends JPanel {
             // the list and table dots use the plot palette, which follows the Light / Dark switch
             fieldList.repaint();
             statsPanel.table.repaint();
-        }, onOpen);
+        }, onOpen, TimelineSmoothingWindow.of(log));
         layout.addListener(statsPanel::refresh);
         chart.addColorListener(() -> {
             fieldList.repaint();
@@ -285,6 +285,8 @@ public final class LogViewerPanel extends JPanel {
         statsSplit.setDividerSize(5);
         statsSplit.setBorder(BorderFactory.createEmptyBorder());
         visitsBar = new VisitsBar(chart, () -> setView(returnView));
+        visitsBar.setOnTimeline(() -> TIMELINE.equals(shownView));
+        chart.setEscapeHandler(visitsBar::goBack);
         JPanel top = new JPanel(new BorderLayout());
         top.add(toolbar, BorderLayout.NORTH);
         top.add(visitsBar, BorderLayout.SOUTH);
@@ -559,6 +561,7 @@ public final class LogViewerPanel extends JPanel {
             menu.add(newPlot);
             menu.addSeparator();
             menu.add(chart.colorSubmenu(field));
+            menu.add(chart.lineItem(field));
             if (plotted) {
                 menu.add(chart.scaleSubmenu(field));
             }

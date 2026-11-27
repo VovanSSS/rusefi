@@ -28,6 +28,7 @@
 #include "rusefi_types.h"
 #include "engine_configuration.h"
 #include "obd_error_codes.h"
+#include "board_id.h"
 
 // function with no parameters and returning void
 using setup_custom_board_overrides_type = void (*)();
@@ -185,6 +186,14 @@ extern std::optional<setup_custom_board_output_type> custom_board_getMetaLowSide
 extern std::optional<setup_custom_board_outputs_type> custom_board_getMetaOutputs;
 extern std::optional<setup_custom_board_output_type> custom_board_getMetaDcOutputsCount;
 
+// CAN QC direct output control (setPin() in can_bench_test.cpp). By default a QC
+// output already claimed by a normal function (injector, VVT, etc) keeps its pad
+// mode and only unassigned pins are switched to push-pull GPIO. Return true to
+// force every on-chip QC output into push-pull GPIO before it is driven: needed
+// where an assigned pin sits in a PWM/alternate pad mode and would otherwise hold
+// its idle level instead of following the QC write.
+extern std::optional<setup_custom_bool_type> custom_board_qcForcePadMode;
+
 // LTFT to VE table custom apply algo
 extern std::optional<setup_custom_board_overrides_type> custom_board_LtftTrimToVeApply;
 
@@ -211,6 +220,13 @@ extern std::optional<setup_custom_get_adc_float_type> custom_board_getAnalogInpu
 extern std::optional<setup_custom_get_adc_float_type> custom_board_getThermistorSupplyVoltage;
 extern std::optional<setup_custom_on_board_standby_type> custom_board_onBoardStandBy;
 extern std::optional<setup_custom_hack_hellen_board_id_type> custom_board_hackHellenBoardId;
+// Replaces getBoardId() entirely: when installed, its result is reported as the board ID
+// (e.g. CAN QC BOARD_STATUS) instead of the engine-type patch-cord IDs, the Hellen
+// resistor ID or STATIC_BOARD_ID. custom_board_hackHellenBoardId only adjusts the
+// detected Hellen resistor ID, which this hook then takes precedence over.
+// Invoked on every getBoardId() call - keep it cheap.
+using board_get_board_id_type = board_id_t (*)();
+extern std::optional<board_get_board_id_type> custom_board_getBoardId;
 extern std::optional<setup_custom_get_cylinder_ignition_trim_type> custom_board_getCylinderIgnitionTrim;
 extern std::optional<setup_custom_get_cylinder_fuel_trim_type> custom_board_getCylinderFuelTrim;
 
@@ -231,29 +247,6 @@ extern std::optional<setup_custom_bool_type> custom_board_boardAllowTriggerActio
 // sync the decoder at the wrong position. See m74_9 false-sync C9003 case.
 extern std::optional<setup_custom_bool_type> custom_board_requireValidatedSync;
 
-// When set and returning true, the cranking-band sync-by-position skip is
-// enabled: at the exact expected gap position (event count == expected) the
-// sync is accepted even if the gap ratio is out of window while rpm <
-// 2 * crankingRpm. The first-combustion acceleration can compress the REAL
-// missing-teeth gap below the ratio window, and rejecting it there desyncs
-// the decoder right at the catch (C9002, engine dies). m74_9 sets true;
-// default false keeps the classic ratio-checked behavior for other boards.
-extern std::optional<setup_custom_bool_type> custom_board_syncByPositionWhileCranking;
-
-// When set and returning true, the sync gap candidates get extra noise
-// hardening on top of the position gate (m74_9, where dense noise storms
-// produce count-58 false syncs at storm edges):
-//  - the tooth immediately before the candidate must look like a real tooth
-//    (period >= 1/4 of the previous revolution's mean tooth time - a storm
-//    edge is a few hundred us vs ~4 ms at cranking);
-//  - the sync-by-position skip above only accepts gap ratios >= 0.8 (the
-//    physical gap is 3 tooth slots and cannot compress below ~1.0, so a
-//    shorter "gap" is a noise edge right after a real tooth; the observed
-//    m74_9 catch compressed the real gap below 1.2 - hence 0.8).
-// Default false: wheels with irregular tooth patterns or extreme cranking
-// variation would trip these on legitimate gaps.
-extern std::optional<setup_custom_bool_type> custom_board_syncGapHardening;
-
 // When set and returning true, a ratio-validated sync candidate that arrived
 // 1-2 events BEFORE the expected count (count deficit - events were LOST
 // between the gaps: the analog VR conditioner swallows 1-2 teeth during the
@@ -266,6 +259,8 @@ extern std::optional<setup_custom_bool_type> custom_board_syncGapHardening;
 // (the sync re-anchors at the gap). Count excess keeps the classic C9003
 // path. m74_9 sets true; default false preserves the strict behavior.
 extern std::optional<setup_custom_bool_type> custom_board_syncEarlyGapWhileCranking;
+extern std::optional<setup_custom_bool_type> custom_board_syncByPositionWhileCranking;
+extern std::optional<setup_custom_bool_type> custom_board_syncGapHardening;
 
 // When set and returning true, the decoder corrects the sync anchor by the
 // gap geometry: the missing-teeth gap is physically (skipped + 1) slots, so a
@@ -309,27 +304,17 @@ extern std::optional<setup_custom_get_float_type> custom_board_vrGapShiftPitch;
 // strict C9003 desync at running rpm.
 extern std::optional<setup_custom_bool_type> custom_board_syncAcceptToothLoss;
 
-// When set and returning true (and isMapAveragingEnabled), MAP averaging
-// switches to the instant-at-arm variant (B, see map_averaging.h): the angle
-// windows are abandoned, MapFast is published once per 200 Hz tick as the
-// instant conversion of the raw fast-ADC latch, and each cylinder's injection
-// mass is rescaled by the raw latch converted at ITS OWN arm time in the
-// handoff (phase-locked, no window, no planner/executor events). For
-// shared-plenum engines where all four windows measure the same global
-// pressure, so the window buys nothing and only costs 8 executor events per
-// cycle. The tune gate (isMapAveragingEnabled) still applies. Default false:
-// other boards keep the window semantics (mandatory for ITB, where the
-// per-cylinder phase selectivity is the point).
+// Compatibility hook for board sources. The current MAP averaging module
+// uses its existing angle windows and does not consume this override.
 extern std::optional<setup_custom_bool_type> custom_board_mapInstantAtArm;
 
-// When set and returning a positive angle (degrees), the cam/VVT position is
-// cross-checked on every cam event: a fixed cam must report the same phase
-// every cam revolution. A crank-sync basis error (false sync) shifts the
-// reading by the sync error, so a jump beyond the limit forces the crank
-// decoder to re-sync. 0 (default) disables the check - engines with a VVT
-// phaser legitimately move the cam phase. Currently no board opts in
-// (m74_9 used to set 15 for its fixed cam, removed with the cam-sync disable).
-extern std::optional<setup_custom_get_float_type> custom_board_vvtDriftLimit;
+// When set and returning a positive interval (microseconds), trigger edges
+// arriving sooner than that after the previous accepted edge are dropped as
+// noise before decoding - VR comparator ringing / starter interference that
+// would inflate the event count and false-sync the decoder mid-revolution
+// (m74_9: 100 us; noise bursts measure <50 us, and 100 us stays below the
+// 125 us tooth period of a 60-2 wheel at 8000 rpm on RiseOnly).
+extern std::optional<setup_custom_get_float_type> custom_board_triggerDebounceUs;
 
 extern std::optional<setup_custom_bool_type> custom_board_getAcrState;
 // Return true to replace the complete ACR strategy, including the movement
@@ -353,17 +338,8 @@ extern std::optional<setup_custom_bool_type> custom_board_holdAcr;
 // wasted-spark/batch operation instead of blocking the start indefinitely.
 // Defined in limp_manager.cpp.
 extern std::optional<setup_custom_bool_type> custom_board_requirePhaseSyncForFiring;
-// While set and returning true, fuel and spark are cut (ClearReason::Immobilizer).
-// Used by boards that implement an external immobilizer challenge-response (e.g. m74_9).
 extern std::optional<setup_custom_bool_type> custom_board_isImmobilizerBlocking;
 extern std::optional<setup_custom_bool_type> custom_board_allowFlashNow;
-// When set and returning false, TS-triggered burns (settings page and the
-// extra pages) are skipped with a log warning. m74_9 sets it: a burn while
-// the engine runs would hit the AT32 internal-flash MFS whose sector erase
-// stalls the whole CPU (no read-while-erase) - the exact trigger of the
-// L9779 watchdog -> ETC_WD -> TLE9201 blade-drop chain. Default true keeps
-// the classic behavior. Defined in tunerstudio.cpp.
-extern std::optional<setup_custom_bool_type> custom_board_allowTsBurn;
 
 /**
  * This function checks if an override is present and calls it if available.

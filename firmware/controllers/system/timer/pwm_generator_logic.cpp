@@ -330,8 +330,11 @@ void PwmConfig::weComplexInit(Scheduler *executor,
 	criticalAssertVoid(seq->waveCount > 0, "waveCount should be positive");
 
 	// register this channel for the pwm list (for printPwmStats)
-	m_nextInPwmList = g_pwmList;
-	g_pwmList = this;
+	if (!m_registeredForStats) {
+		m_nextInPwmList = g_pwmList;
+		g_pwmList = this;
+		m_registeredForStats = true;
+	}
 
 	m_pwmCycleCallback = pwmCycleCallback;
 	m_stateChangeCallback = stateChangeCallback;

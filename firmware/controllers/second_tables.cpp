@@ -22,7 +22,7 @@ static_assert(PAGE4_SECTOR_OFFSET + sizeof(page4_container_s) <= LUA_PAGE_SECTOR
 static page4_container_s secondTablesContainer;
 
 void secondTablesSetDefaults() {
-	secondTablesContainer.data = {};
+	ZERO_STRUCT(secondTablesContainer.data);
 
 	// Start with the primary tables/bins as defaults
 	copyTable(secondTablesContainer.data.secondVeTable, config->veTable);

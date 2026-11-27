@@ -26,10 +26,13 @@ final class ShortcutsDialog extends JDialog {
             "        This shortcut controls logging; use File > Save Tune to save a tune.",
             "",
             "SETTINGS SEARCH",
-            "Ctrl+K  Search the Tuning pages from any tab in the main Console. In the Lua script editor",
-            "        Ctrl+K stays the editor's own key; click outside the script text first.",
-            "        Up / Down or Page Up / Page Down choose a page; Enter or a click opens it in its own",
-            "        settings window over the current screen, and Esc closes the search.",
+            "Ctrl+K  Search the Tuning pages and settings from any tab in the main Console: the search box",
+            "        at the top right takes the typing and the menu tree drops down under it (a click in the",
+            "        box does the same). In the Lua script editor Ctrl+K stays the editor's own key; click",
+            "        outside the script text first.",
+            "        Up / Down or Page Up / Page Down choose a row; Enter or a click opens a page in its own",
+            "        settings window over the current screen (at the setting, for a setting found), or opens",
+            "        and closes a category. Esc closes the search and empties the box.",
             "",
             "PINOUT",
             "Enter   In the search box: select the first matching pin on the connector shown.",
@@ -42,7 +45,8 @@ final class ShortcutsDialog extends JDialog {
             "",
             "TUNING TABLES",
             "Focus the table with Tab or click a cell. Editing shortcuts operate on the selected data cells "
-                    + "in an editable table, not on the axis column or a read-only comparison.",
+                    + "in an editable table, not on the axis column or a read-only comparison. "
+                    + "They are off while the table's 3D view is shown; switch to Table or Both to edit.",
             "H  Interpolate horizontally between the selected endpoints in each row.",
             "V  Interpolate vertically between the selected endpoints in each column.",
             "/  Interpolate the selection: horizontal for one row, vertical for one column,",
@@ -57,7 +61,9 @@ final class ShortcutsDialog extends JDialog {
             "+ / -         Increase / decrease selected data values by 1, regardless of precision.",
             "              Main keyboard or numpad, with table focus and no Ctrl or Alt modifier.",
             "              While editing a number, these keys enter signs as text.",
-            "Mouse wheel over the grid  Adjust selected values by their displayed precision.",
+            "Mouse wheel over the grid  Scrolls the page until you click in the table. After a click,",
+            "              adjust selected values by their displayed precision, until the pointer",
+            "              leaves the table or focus moves elsewhere.",
             "Shift+wheel   Adjust by three steps. Ctrl+wheel moves up/down instead.",
             "              Wheel actions are ignored while editing.",
             "Shift+arrows  Extend the selection.",
@@ -77,8 +83,10 @@ final class ShortcutsDialog extends JDialog {
             "Ctrl+Tab / Ctrl+Shift+Tab  Finish the edit and move focus out of the table.",
             "With multiple cells selected, digits immediately set the entire selection.",
             "Backspace removes the last typed digit; Esc ends entry without undoing changes.",
-            "Period (.) increments by one precision step outside numeric entry; within a",
-            "number it enters a decimal point. Bulk entry always skips axis values.",
+            "Period (.) or comma (,) increments by one precision step outside numeric entry;",
+            "within a number either one enters the decimal point. Bulk entry always skips axis values.",
+            "Typed numbers accept . or , as the decimal separator (2,5 is 2.5): cells, axis values,",
+            "the delta field and the = dialog, in tables and curves.",
             "The active value cell's X and Y scale labels are softly highlighted.",
             "Shift+click extends a selection; Ctrl+click toggles a cell.",
             "",
@@ -96,7 +104,8 @@ final class ShortcutsDialog extends JDialog {
             "In the signal list: Space adds the selected signal to the active plot or removes it,",
             "Shift+Space adds it to a new plot. Click and Shift+click do the same.",
             "Mouse on the plots: wheel zooms around the pointer, drag selects a time range to zoom "
-                    + "into, right-drag or Shift+wheel pans, double-click shows the whole log.",
+                    + "into, right-drag or Shift+wheel pans (a right-drag goes on past the edge of the plots), "
+                    + "double-click shows the whole log.",
             "Hover a legend item or a Stats row to highlight its trace with markers at its visible min "
                     + "and max (a legend item also shows a card with max, min and average); click it to keep "
                     + "the highlight, click again to release it. With the pointer off the plots the legend "
@@ -113,6 +122,7 @@ final class ShortcutsDialog extends JDialog {
             "0                  Whole log.",
             "A / B              Put measurement cursor A or B at the cursor (turns Measure on).",
             "Esc                Clear A and B; pressed again, release the highlighted trace.",
+            "                   After Show on timeline: back to the histogram or scatter plot first.",
             "The cursor set by keys stays until the mouse moves over the plots.",
             "Drag a signal or legend item onto a plot or onto + Add plot; drag a legend item back "
                     + "onto the list to remove it. Drag the gap between plots to resize them; "
@@ -126,6 +136,7 @@ final class ShortcutsDialog extends JDialog {
             "Shift+arrows       Extend the selection to a block; Shift+click does the same.",
             "Enter              Show the selected cell on the timeline (as does a double-click):",
             "                   its stays are shaded and Previous / Next step through them.",
+            "                   On the timeline, Esc goes back to the histogram (or scatter plot).",
             "Ctrl+C             Copy the selected cells (or the whole table), tab-separated, for a",
             "                   TunerStudio table; Ctrl+Shift+C copies them with their axis values.",
             "Ctrl+A             Select all cells.",
@@ -196,11 +207,13 @@ final class ShortcutsDialog extends JDialog {
             "Left / Right  Previous / next captured chart page where paging is available.",
             "Focused controls such as tables or text fields can use these keys themselves.",
             "Alt+P pauses Engine Sniffer or message panels.",
+            "Space    Pause / resume Engine Sniffer while its tab is shown (not while typing a command).",
             "On panels with the corresponding buttons: Alt+C clears "
                     + "and Alt+S saves an image. These actions depend on the active panel.",
             "",
             "MENUS AND DIALOGS",
-            "Alt+F  File menu; then L loads a tune, S saves a tune, X exits.",
+            "Alt+F  File menu; then L loads a tune, S saves a tune, C creates a restore point,",
+            "       R opens Restore Points (Esc closes it), X exits.",
             "Alt+A  Actions menu.",
             "Alt+B  Binary Logging menu.",
             "Alt+T  Tools menu; then M opens Messages, E opens Engine Sniffer.",

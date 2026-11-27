@@ -5,6 +5,12 @@ import com.devexperts.logging.Logging;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Locale;
 
 import static com.devexperts.logging.Logging.getLogging;
 import static com.rusefi.core.FileUtil.RUSEFI_SETTINGS_FOLDER;
@@ -13,6 +19,7 @@ public class SignatureHelper {
     private static final Logging log = getLogging(SignatureHelper.class);
     private final static String LOCAL_INI_CACHE_FOLDER = RUSEFI_SETTINGS_FOLDER + "ini_database";
     private static final int HTTP_TIMEOUT_MILLIS = 10_000;
+    private static final int MAX_INI_ENTRY_BYTES = 4 * 1024 * 1024;
 
     // todo: find a way to reference Fields.PROTOCOL_SIGNATURE_PREFIX
     private static final String PREFIX = "rusEFI ";
@@ -38,60 +45,51 @@ public class SignatureHelper {
     /**
      * Checks the local cache before optionally contacting the remote INI archive.
      */
-    public static String downloadIfNotAvailable(Pair<String, String> p) {
-        return downloadIfNotAvailable(p, null, true, LOCAL_INI_CACHE_FOLDER);
-    }
-
-    /**
-     * Same as {@link #downloadIfNotAvailable(Pair)}, but also validates a cache hit against the
-     * requested {@code signature}: a cached .ini whose embedded signature diverges from the
-     * requested one (in practice: the firmware was rebuilt on a later day with the same config
-     * hash) is stale, so the entry is dropped and the regular download/manual-picker path takes over.
-     */
-    public static String downloadIfNotAvailable(Pair<String, String> p, String signature) {
-        return downloadIfNotAvailable(p, signature, true, LOCAL_INI_CACHE_FOLDER);
-    }
-
-    /**
-     * @param allowDownload false keeps a manual-picker cache hit without starting a remote lookup (#10158).
-     */
     public static String downloadIfNotAvailable(Pair<String, String> p, boolean allowDownload) {
-        return downloadIfNotAvailable(p, null, allowDownload, LOCAL_INI_CACHE_FOLDER);
+        return downloadIfNotAvailable(p, allowDownload, LOCAL_INI_CACHE_FOLDER);
     }
 
-    /**
-     * Signature-validated cache hit handling combined with the remote-lookup throttle.
-     */
-    public static String downloadIfNotAvailable(Pair<String, String> p, String signature, boolean allowDownload) {
-        return downloadIfNotAvailable(p, signature, allowDownload, LOCAL_INI_CACHE_FOLDER);
+    static String downloadIfNotAvailable(Pair<String, String> p, boolean allowDownload, String cacheFolder) {
+        return downloadIfNotAvailable(p, allowDownload, cacheFolder, null);
     }
 
-    // package-private for tests
-    static String downloadIfNotAvailable(Pair<String, String> p, String signature, boolean allowDownload, String cacheFolder) {
-        if (p == null)
+    public static String downloadMatchingIniIfNotAvailable(
+            Pair<String, String> location, boolean allowDownload, String expectedSignature) {
+        return downloadIfNotAvailable(location, allowDownload, LOCAL_INI_CACHE_FOLDER, expectedSignature);
+    }
+
+    static String downloadMatchingIniIfNotAvailableForTests(
+            Pair<String, String> location, boolean allowDownload, String cacheFolder, String expectedSignature) {
+        return downloadIfNotAvailable(location, allowDownload, cacheFolder, expectedSignature);
+    }
+
+    private static String downloadIfNotAvailable(Pair<String, String> p, boolean allowDownload,
+                                                 String cacheFolder, String expectedSignature) {
+        if (p == null) {
             return null;
+        }
         new File(cacheFolder).mkdirs();
         String localIniFile = cacheFolder + File.separator + p.second;
         File file = new File(localIniFile);
         if (file.exists() && file.length() > 10000) {
-            if (signature != null && isStaleCachedIni(file, signature)) {
-                log.info("Dropping stale cached ini " + localIniFile
-                        + ": embedded signature does not match requested " + signature);
-                file.delete();
-            } else {
+            if (expectedSignature == null || hasSignature(file, expectedSignature)) {
                 log.info("Found cached at " + cacheFolder);
                 return localIniFile;
             }
+            log.info("Ignoring cached INI with a different signature at " + localIniFile);
         }
         if (EXTRA_INI_SOURCE != null) {
-            return EXTRA_INI_SOURCE;
+            if (expectedSignature == null
+                    || hasSignature(new File(EXTRA_INI_SOURCE), expectedSignature)) {
+                return EXTRA_INI_SOURCE;
+            }
         }
         if (!allowDownload) {
             return null;
         }
         log.info(".ini not found in " + cacheFolder + "(" + localIniFile + "), trying to download " + p.first);
 
-        // atomic download via .tmp + rename — prevents corrupted partial files from becoming the cache (#10030)
+        // Validate in a temporary file before replacing a mismatched cache candidate.
         File tempFile = new File(localIniFile + ".tmp");
         HttpURLConnection httpURLConnection = null;
         try {
@@ -112,7 +110,16 @@ public class SignatureHelper {
                     fileOutputStream.write(dataBuffer, 0, bytesRead);
                 }
             }
-            tempFile.renameTo(file);
+            if (expectedSignature != null && !hasSignature(tempFile, expectedSignature)) {
+                tempFile.delete();
+                return null;
+            }
+            try {
+                Files.move(tempFile.toPath(), file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tempFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
             return localIniFile;
         } catch (IOException e) {
             System.err.println(e.getMessage());
@@ -125,95 +132,202 @@ public class SignatureHelper {
         }
     }
 
-    /**
-     * A cached .ini is stale when it carries no {@code signature =} line, or when its embedded
-     * signature diverges from the requested one while still sharing the requested config hash.
-     * The cache is keyed by hash, so a hit with a different hash means the user explicitly
-     * imported a non-matching ini via the manual picker - respect that choice and keep it. A hit
-     * with the SAME hash but a different date is the "ini_database and firmware dates diverged"
-     * situation (firmware rebuilt on a later day, config unchanged) and must be dropped.
-     */
-    static boolean isStaleCachedIni(File cachedIni, String requestedSignature) {
-        String embeddedSignature = readIniSignature(cachedIni);
-        if (embeddedSignature == null) {
-            // no signature line - cannot be trusted
-            return true;
-        }
-        if (requestedSignature.equals(embeddedSignature)) {
-            return false;
-        }
-        RusEfiSignature requested = parse(requestedSignature);
-        RusEfiSignature embedded = parse(embeddedSignature);
-        if (requested == null || embedded == null) {
-            // unparseable signatures - not enough information to declare staleness
-            return false;
-        }
-        return java.util.Objects.equals(requested.getHash(), embedded.getHash());
-    }
-
-    /**
-     * Extract the {@code signature = "rusEFI ..."} value declared near the top of a TunerStudio
-     * .ini without a full parse (the first 200 lines are enough). Returns null when the file is
-     * unreadable or has no signature line.
-     */
-    static String readIniSignature(File iniFile) {
-        try (BufferedReader reader = new BufferedReader(new FileReader(iniFile))) {
-            String line;
-            int scanned = 0;
-            while ((line = reader.readLine()) != null && scanned++ < 200) {
-                final String trimmed = line.trim();
-                if (trimmed.startsWith("signature")) {
-                    final int eq = trimmed.indexOf('=');
-                    if (eq < 0 || !trimmed.substring(0, eq).trim().equals("signature")) {
-                        // some other "signature..." token, not the signature declaration
-                        continue;
-                    }
-                    final int first = trimmed.indexOf('"', eq);
-                    final int last = trimmed.lastIndexOf('"');
-                    if (first >= 0 && last > first) {
-                        return trimmed.substring(first + 1, last);
-                    }
-                }
-            }
+    private static boolean hasSignature(File file, String expectedSignature) {
+        try {
+            return expectedSignature.equals(readIniSignature(file));
         } catch (IOException e) {
-            // unreadable candidate - treat as "no signature"
+            return false;
         }
-        return null;
     }
 
     /**
-     * Path under which the .ini matching {@code signature} would be cached, or null if the
-     * signature cannot be parsed. Lets callers remember a locally found ini in the cache
-     * without duplicating the cache-folder logic.
-     */
-    public static String getLocalIniCacheFile(String signature) {
-        Pair<String, String> p = getUrl(signature);
-        if (p == null) {
-            return null;
-        }
-        return LOCAL_INI_CACHE_FOLDER + File.separator + p.second;
-    }
-
-    /**
-     * Copies a user-selected .ini into the local cache keyed by the signature hash,
-     * so subsequent connects resolve it without any download or prompt.
+     * Imports a matching user-selected INI or 7z archive into the local signature-keyed cache.
+     * Archive paths are never extracted; the cache is replaced only after exact validation.
      * @return cached file path, or null if the signature cannot be parsed
      */
     public static String importIntoCache(String signature, File source) throws IOException {
         return importIntoCache(signature, source, LOCAL_INI_CACHE_FOLDER);
     }
 
-    // package-private for tests
-    static String importIntoCache(String signature, File source, String cacheFolder) throws IOException {
-        Pair<String, String> p = getUrl(signature);
-        if (p == null)
+    /**
+     * Imports a matching INI or 7z archive into an explicitly selected cache directory.
+     */
+    public static String importIntoCache(String signature, File source, String cacheFolder) throws IOException {
+        Pair<String, String> location = getUrl(signature);
+        if (location == null) {
             return null;
-        new File(cacheFolder).mkdirs();
-        String cachedIniFile = cacheFolder + File.separator + p.second;
-        java.nio.file.Files.copy(source.toPath(), new File(cachedIniFile).toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        log.info("Imported " + source + " into cache as " + cachedIniFile);
+        }
+        byte[] ini = readMatchingIni(signature, source);
+        checkInterrupted();
+        return publishIni(signature, location, ini, cacheFolder);
+    }
+
+    public static String importIntoCache(String signature, byte[] source) throws IOException {
+        return importIntoCache(signature, source, LOCAL_INI_CACHE_FOLDER);
+    }
+
+    /** Imports a validated, already-read INI snapshot into an explicit cache directory. */
+    public static String importIntoCache(String signature, byte[] source, String cacheFolder) throws IOException {
+        Pair<String, String> location = getUrl(signature);
+        if (location == null) {
+            return null;
+        }
+        if (source.length > MAX_INI_ENTRY_BYTES) {
+            throw new IOException("INI exceeds the " + MAX_INI_ENTRY_BYTES + " byte limit");
+        }
+        byte[] snapshot = java.util.Arrays.copyOf(source, source.length);
+        if (isOpaqueBinary(snapshot)) {
+            throw new IOException("Expected plain INI contents, received binary data");
+        }
+        if (!signature.equals(readIniSignature(snapshot))) {
+            throw new IOException("INI signature does not match " + signature);
+        }
+        checkInterrupted();
+        return publishIni(signature, location, snapshot, cacheFolder);
+    }
+
+    static String importIntoCacheForTests(String signature, File source, String cacheFolder,
+                                          Runnable afterSnapshotRead) throws IOException {
+        Pair<String, String> location = getUrl(signature);
+        if (location == null) {
+            return null;
+        }
+        byte[] ini = readMatchingIni(signature, source);
+        checkInterrupted();
+        afterSnapshotRead.run();
+        checkInterrupted();
+        return publishIni(signature, location, ini, cacheFolder);
+    }
+
+    private static String publishIni(String signature, Pair<String, String> location, byte[] contents,
+                                     String cacheFolder) throws IOException {
+        Path cache = new File(cacheFolder).toPath();
+        Files.createDirectories(cache);
+        Path target = cache.resolve(location.second);
+        Path temporary = Files.createTempFile(cache, location.second, ".tmp");
+        try {
+            Files.write(temporary, contents);
+            checkInterrupted();
+            try {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        String cachedIniFile = target.toString();
+        log.info("Imported matching INI for " + signature + " into cache as " + cachedIniFile);
         return cachedIniFile;
+    }
+
+    /**
+     * Reads a bounded INI snapshot and requires the exact signature. 7z entry paths are never
+     * extracted or resolved against the filesystem.
+     */
+    public static byte[] readMatchingIni(String signature, File source) throws IOException {
+        if (getUrl(signature) == null) {
+            throw new IOException("Unparseable firmware signature: " + signature);
+        }
+        byte[] contents;
+        String name = source.getName().toLowerCase(Locale.ROOT);
+        if (name.endsWith(".7z")) {
+            contents = CompressedIniArchive.readMatchingIni(signature, source);
+        } else if (name.endsWith(".ini")) {
+            contents = readPlainIni(source);
+        } else {
+            throw new IOException("Expected a plain .ini or .7z archive");
+        }
+        if (!signature.equals(readIniSignature(contents))) {
+            throw new IOException("INI signature does not match " + signature);
+        }
+        return contents;
+    }
+
+    public static String readIniSignature(File source) throws IOException {
+        return readIniSignature(readPlainIni(source));
+    }
+
+    private static byte[] readBounded(InputStream input, int maximumBytes) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maximumBytes, 32 * 1024));
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        while (true) {
+            checkInterrupted();
+            int read = input.read(buffer);
+            if (read == -1) {
+                break;
+            }
+            total += read;
+            if (total > maximumBytes) {
+                throw new IOException("INI contents exceed the " + maximumBytes + " byte limit");
+            }
+            output.write(buffer, 0, read);
+        }
+        return output.toByteArray();
+    }
+
+    /**
+     * Extracts the first exact, case-insensitive {@code signature} key, matching RawIniFile's key
+     * token semantics without depending on the INI model module.
+     */
+    public static String readIniSignature(byte[] contents) {
+        if (isOpaqueBinary(contents)) {
+            return null;
+        }
+        String text = new String(contents, StandardCharsets.UTF_8);
+        try (BufferedReader reader = new BufferedReader(new StringReader(text))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String[] tokens = IniTokenUtil.splitTokens(line);
+                if (tokens.length > 1 && "signature".equalsIgnoreCase(tokens[0])) {
+                    return tokens[1];
+                }
+            }
+        } catch (IllegalArgumentException malformedCandidate) {
+            return null;
+        } catch (IOException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        return null;
+    }
+
+    private static byte[] readBoundedFile(File source, int maximumBytes) throws IOException {
+        if (source.length() > maximumBytes) {
+            throw new IOException("INI exceeds the " + maximumBytes + " byte limit");
+        }
+        try (InputStream input = new BufferedInputStream(new FileInputStream(source))) {
+            return readBounded(input, maximumBytes);
+        }
+    }
+
+    private static byte[] readPlainIni(File source) throws IOException {
+        byte[] contents = readBoundedFile(source, MAX_INI_ENTRY_BYTES);
+        if (isOpaqueBinary(contents)) {
+            throw new IOException("Expected plain INI contents, received binary data");
+        }
+        return contents;
+    }
+
+    private static boolean isOpaqueBinary(byte[] contents) {
+        if (contents.length >= 6
+                && contents[0] == 0x37 && contents[1] == 0x7a && (contents[2] & 0xff) == 0xbc
+                && (contents[3] & 0xff) == 0xaf && contents[4] == 0x27 && contents[5] == 0x1c) {
+            return true;
+        }
+        for (byte value : contents) {
+            int unsigned = value & 0xff;
+            if (unsigned < 0x09 || unsigned > 0x0d && unsigned < 0x20) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void checkInterrupted() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedIOException("INI lookup was cancelled");
+        }
     }
 
     public static RusEfiSignature parseSrec(String srecName) {
@@ -222,6 +336,10 @@ public class SignatureHelper {
         }
         if (srecName.endsWith(".srec")) {
             srecName = srecName.substring(0, srecName.length() - 5);
+        }
+        if (srecName.startsWith("rusefi-") && srecName.endsWith("_obfuscated")) {
+            // firmware/bundle.mk uses a dash prefix and a suffix for obfuscated update images.
+            srecName = "rusefi_" + srecName.substring("rusefi-".length(), srecName.length() - "_obfuscated".length());
         }
         if (srecName.endsWith("_update")) {
             srecName = srecName.substring(0, srecName.length() - 7);

@@ -821,3 +821,70 @@ TEST(idle_v2, IntegrationClamping) {
 	// Result would be 75 + 75 = 150, but it should clamp to 100
 	EXPECT_EQ(100, dut.getIdlePosition(950));
 }
+
+// With "Ramp target on return to idle" the target ramp starts from the RPM the engine has on
+// entering idle: no higher than normal target + "RPM upper limit", no lower than normal target.
+TEST(idle_v2, idleReturnRampStartsAtActualRpm) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	IdleController dut;
+
+	setArrayValues(config->cltIdleRpm, 1000);
+	engineConfiguration->idlePidRpmUpperLimit = 300;
+	engineConfiguration->idlePidDeactivationTpsThreshold = 2;
+	engineConfiguration->idleReturnTargetRamp = true;
+	engineConfiguration->idleReturnTargetRampDuration = 3;
+	dut.init();
+
+	Sensor::setMockValue(SensorType::Clt, 80);
+	Sensor::setMockValue(SensorType::VehicleSpeed, 0);
+	engine->rpmCalculator.setRpmValue(1050);
+	// well past the after-cranking taper
+	setArrayValues(config->afterCrankingIACtaperDuration, 10);
+	for (int i = 0; i < 20; i++) {
+		engine->rpmCalculator.onNewEngineCycle();
+	}
+	advanceTimeUs(10'000'000);
+
+	// driving
+	Sensor::setMockValue(SensorType::DriverThrottleIntent, 30);
+	dut.getIdlePosition(1050);
+	ASSERT_FALSE(dut.isIdling);
+
+	// throttle released with the engine 50 RPM above the idle target
+	Sensor::setMockValue(SensorType::DriverThrottleIntent, 0);
+	dut.getIdlePosition(1050);
+	ASSERT_TRUE(dut.isIdlingOrTaper());
+	ASSERT_TRUE(dut.isIdling);
+
+	EXPECT_NEAR(1050, dut.getTargetRpm(80).ClosedLoopTarget, 1);
+	// the entry and exit thresholds do not move
+	EXPECT_NEAR(1300, dut.getTargetRpm(80).IdleEntryRpm, 1);
+	EXPECT_NEAR(1450, dut.getTargetRpm(80).IdleExitRpm, 1);
+
+	// half of the ramp duration
+	advanceTimeUs(1'500'000);
+	dut.getIdlePosition(1040);
+	EXPECT_NEAR(1025, dut.getTargetRpm(80).ClosedLoopTarget, 1);
+
+	advanceTimeUs(1'500'000);
+	dut.getIdlePosition(1010);
+	EXPECT_NEAR(1000, dut.getTargetRpm(80).ClosedLoopTarget, 1);
+
+	// drive again, then release the throttle below the normal target: no elevation
+	Sensor::setMockValue(SensorType::DriverThrottleIntent, 30);
+	dut.getIdlePosition(950);
+	ASSERT_FALSE(dut.isIdling);
+	Sensor::setMockValue(SensorType::DriverThrottleIntent, 0);
+	dut.getIdlePosition(950);
+	ASSERT_TRUE(dut.isIdling);
+	EXPECT_NEAR(1000, dut.getTargetRpm(80).ClosedLoopTarget, 1);
+
+	// and near the entry threshold: almost the full elevation
+	Sensor::setMockValue(SensorType::DriverThrottleIntent, 30);
+	dut.getIdlePosition(1290);
+	ASSERT_FALSE(dut.isIdling);
+	Sensor::setMockValue(SensorType::DriverThrottleIntent, 0);
+	dut.getIdlePosition(1290);
+	ASSERT_TRUE(dut.isIdling);
+	EXPECT_NEAR(1290, dut.getTargetRpm(80).ClosedLoopTarget, 1);
+}

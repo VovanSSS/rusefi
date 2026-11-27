@@ -139,8 +139,10 @@ trigger_type_e getVvtTriggerType(vvt_mode_e vvtMode) {
 
 void Engine::updateTriggerConfiguration() {
 #if EFI_ENGINE_CONTROL && EFI_SHAFT_POSITION_INPUT
-	// we have a confusing threading model so some synchronization would not hurt
-	chibios_rt::CriticalSectionLocker csl;
+	if (Sensor::getOrZero(SensorType::Rpm) > 0) {
+		efiPrintf("Skipping trigger configuration update: RPM > 0");
+		return;
+	}
 
 	engine->triggerCentral.applyShapesConfiguration();
 
@@ -602,7 +604,26 @@ bool Engine::isInShutdownMode() const {
 }
 
 injection_mode_e getCurrentInjectionMode() {
-	return getEngineRotationState()->isCranking() ? engineConfiguration->crankingInjectionMode : engineConfiguration->injectionMode;
+	auto mode = getEngineRotationState()->isCranking() ? engineConfiguration->crankingInjectionMode : engineConfiguration->injectionMode;
+
+#if EFI_SHAFT_POSITION_INPUT
+	if (mode == IM_SEQUENTIAL) {
+		auto& decoder = engine->triggerCentral.triggerState;
+
+		// [tag:injection_phase_sync] While engine phase is not known yet but a cam input will
+		// provide it, inject in batch, cranking or running. Sequential pulses timed off a guessed
+		// phase land 360 degrees away from where they were intended about half the time, then
+		// get skipped or doubled when the phase corrects. Batch fires each 360 degree pair
+		// together, so every cylinder gets its fuel whichever way the guess went. Without a cam
+		// input phase never arrives: honor sequential as configured rather than batch forever.
+		// Ignition has the matching fallback in getCurrentIgnitionMode().
+		if (!decoder.hasSynchronizedPhase() && decoder.expectDisambiguation()) {
+			return IM_BATCH;
+		}
+	}
+#endif /* EFI_SHAFT_POSITION_INPUT */
+
+	return mode;
 }
 
 /**
@@ -611,6 +632,11 @@ injection_mode_e getCurrentInjectionMode() {
  */
 void Engine::periodicFastCallback() {
 	ScopePerf pc(PE::EnginePeriodicFastCallback);
+
+	if (isConfigurationResetInProgress()) {
+		// [tag:config_reset_fast_callback] the configuration is half-built, see engine_configuration.cpp
+		return;
+	}
 
 	call_board_override(custom_board_periodicFastCallback);
 

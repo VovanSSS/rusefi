@@ -369,6 +369,9 @@ expected<percent_t> EtbController::getSetpointEtb() {
 
 		// rev limit active if the position was changed by rev limiter
 		etbRevLimitActive = std::abs(targetPosition - targetPositionBefore) > 0.1f;
+	} else {
+		// limiter turned off: nothing is limited
+		etbRevLimitActive = false;
 	}
 
 	float minPosition = engineConfiguration->etbMinimumPosition;
@@ -523,6 +526,7 @@ expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t obs
 		state = (uint8_t)EtbState::Autotune;
 
 		m_targetErrorAccumulator.reset();
+		resetJamTimer();
 
 		return getClosedLoopAutotune(target, observation);
 	} else {
@@ -538,24 +542,36 @@ expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t obs
 	}
 }
 
-void EtbController::setOutput(expected<percent_t> outputValue) {
+// The duty channel shows what the motor is driven with, which is 0 while it is disabled
+void EtbController::reportDutyCycle(percent_t duty) {
 #if EFI_TUNER_STUDIO
 	// Only report first-throttle stats
 	if (m_function == DC_Throttle1) {
-		engine->outputChannels.etb1DutyCycle = outputValue.value_or(0);
+		engine->outputChannels.etb1DutyCycle = duty;
 	}
+#else
+	UNUSED(duty);
 #endif
+}
 
+void EtbController::setOutput(expected<percent_t> outputValue) {
 	if (!m_motor) {
 		state = (uint8_t)EtbState::NoMotor;
+		reportDutyCycle(0);
 		return;
 	}
 
 	bool isEnabled;
 	if (!isEtbMode()) {
 	  // technical debt: non-ETB usages of DC motor are still mixed into ETB controller?
-		state = (uint8_t)EtbState::NotEbt;
-		isEnabled = true;
+		// limp and pause apply to throttles only, a valid output is required by every actuator
+		if (outputValue) {
+			state = (uint8_t)EtbState::NotEbt;
+			isEnabled = true;
+		} else {
+			state = (uint8_t)EtbState::NoOutput;
+			isEnabled = false;
+		}
 	} else if (!getLimpManager()->allowElectronicThrottle()) {
 		state = (uint8_t)EtbState::LimpProhibited;
 		isEnabled = false;
@@ -570,13 +586,17 @@ void EtbController::setOutput(expected<percent_t> outputValue) {
 		isEnabled = true;
 	}
 
-	// If not ETB, or ETB is allowed, output is valid, and we aren't paused, output to motor.
+	// Output to motor only with a valid output; a throttle also has to be allowed and not paused.
 	if (isEnabled) {
 		m_motor->enable();
 		m_motor->set(ETB_PERCENT_TO_DUTY(outputValue.Value));
+		reportDutyCycle(outputValue.Value);
 	} else {
 		// Otherwise disable the motor.
 		m_motor->disable("no-ETB");
+		// nothing is driven, whatever was requested
+		reportDutyCycle(0);
+		resetJamTimer();
 	}
 }
 
@@ -667,6 +687,8 @@ void EtbController::update() {
 		// If engine is stopped and so configured, skip the ETB update entirely
 		// This is quieter and pulls less power than leaving it on all the time
 		m_motor->disable("etb status");
+		reportDutyCycle(0);
+		resetJamTimer();
 		return;
 	}
 
@@ -675,6 +697,16 @@ void EtbController::update() {
 	if (isEtbMode() && !validPlantPosition) {
 		etbErrorCode = (int8_t)EtbStatus::TpsError;
 	}
+}
+
+// Time during which the throttle is not commanded (paused, disabled, autotune) is not jam time:
+// the plate is not expected to follow the target then. Called on every cycle spent that way, so
+// a jam needs the error to last for the whole timeout once control resumes.
+// jamDetected is left alone: after a jam the limp manager keeps the throttle disabled, and the
+// indicator has to stay on while the position error remains.
+void EtbController::resetJamTimer() {
+	m_jamDetectTimer.reset();
+	jamTimer = 0;
 }
 
 void EtbController::checkJam(percent_t setpoint, percent_t observation) {
@@ -1133,13 +1165,15 @@ const electronic_throttle_s* getLiveData(size_t idx) {
 }
 
 // root cause: we have poor usability around DC function and h-bridge stepper
-void pickEtbOrStepper() {
-  if (!engineConfiguration->useHbridgesToDriveIdleStepper) {
-    return;
-  }
-  for (size_t i = 0;i<ETB_COUNT;i++) {
-	  if (engineConfiguration->etbFunctions[i] != DC_None) {
-      criticalError("Cannot use H-bridge for stepper while DC function is selected");
-	  }
+bool pickEtbOrStepper() {
+	if (!engineConfiguration->useHbridgesToDriveIdleStepper) {
+		return true;
 	}
+	for (size_t i = 0; i < ETB_COUNT; i++) {
+		if (engineConfiguration->etbFunctions[i] != DC_None) {
+			criticalError("Cannot use H-bridge for stepper while DC function is selected");
+			return false;
+		}
+	}
+	return true;
 }

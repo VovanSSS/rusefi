@@ -83,14 +83,14 @@ std::optional<setup_custom_board_overrides_type> custom_board_BeforeTuneDefaults
 std::optional<setup_custom_bool_type> custom_board_isBoardWithPowerManagement;
 std::optional<setup_custom_bool_type> custom_board_boardAllowTriggerActions;
 std::optional<setup_custom_bool_type> custom_board_requireValidatedSync;
+std::optional<setup_custom_bool_type> custom_board_syncEarlyGapWhileCranking;
 std::optional<setup_custom_bool_type> custom_board_syncByPositionWhileCranking;
 std::optional<setup_custom_bool_type> custom_board_syncGapHardening;
-std::optional<setup_custom_bool_type> custom_board_syncEarlyGapWhileCranking;
 std::optional<setup_custom_bool_type> custom_board_syncAcceptToothLoss;
 std::optional<setup_custom_bool_type> custom_board_syncGapAnchorCorrection;
 std::optional<setup_custom_bool_type> custom_board_mapInstantAtArm;
 std::optional<setup_custom_get_float_type> custom_board_vrGapShiftPitch;
-std::optional<setup_custom_get_float_type> custom_board_vvtDriftLimit;
+std::optional<setup_custom_get_float_type> custom_board_triggerDebounceUs;
 
 std::optional<setup_custom_bool_type> custom_board_getAcrState;
 
@@ -304,13 +304,6 @@ void initHardwareNoConfig() {
 #if EFI_PROD_CODE && EFI_RTC
 	initRtc();
 #endif // EFI_PROD_CODE && EFI_RTC
-
-#if EFI_PROD_CODE
-	/* If the previous run crashed (assert/hard fault), the RTC backup-domain
-	 * marker written by the fault handlers survives the reboot - report it
-	 * before anything else can touch the hardware. */
-	printPreviousCrashIfAny();
-#endif // EFI_PROD_CODE
 
 #if EFI_CONFIGURATION_STORAGE
 	initFlash();

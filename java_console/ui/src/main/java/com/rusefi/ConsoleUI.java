@@ -17,10 +17,12 @@ import com.rusefi.core.preferences.storage.Node;
 import com.rusefi.io.CommandQueue;
 import com.rusefi.io.LinkManager;
 import com.rusefi.io.serial.BaudRateHolder;
+import com.rusefi.logview.LogFiles;
 import com.rusefi.maintenance.StLinkFlasher;
 import com.rusefi.maintenance.jobs.ImportTuneJob;
 import com.rusefi.ui.*;
 import com.rusefi.ui.basic.SingleAsyncJobExecutor;
+import com.rusefi.ui.basic.SoftwareUpdateCoordinator;
 import com.rusefi.ui.basic.StatusPanelWithProgressBar;
 import com.rusefi.ui.basic.TuneManagementTab;
 import com.rusefi.ui.console.MainFrame;
@@ -41,7 +43,6 @@ import com.rusefi.ui.widgets.StatusPanel;
 import com.rusefi.ui.widgets.TextZoom;
 import com.rusefi.ui.widgets.tune.CalibrationPanelWorkspace;
 import com.rusefi.ui.widgets.tune.PinoutLink;
-import com.rusefi.ui.widgets.tune.SettingsPageIndex;
 import com.rusefi.ui.widgets.tune.SettingsSearchPopup;
 import com.rusefi.ui.wizard.WizardCatalog;
 import com.rusefi.ui.wizard.WizardContainer;
@@ -71,6 +72,7 @@ import java.awt.event.WindowEvent;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
+import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URL;
@@ -92,6 +94,7 @@ public class ConsoleUI {
     private static final Logging log = getLogging(ConsoleUI.class);
     private static final String WIKI_URL = "https://wiki.rusefi.com/rusEFI-logs-folder";
     private static final String AUTO_LAUNCH_WIZARD = "auto_launch_wizard";
+    private static final ForwardedLogRequests FORWARDED_LOGS = new ForwardedLogRequests();
 
     protected static final String PORT_KEY = "port";
     protected static final String SPEED_KEY = "speed";
@@ -114,12 +117,7 @@ public class ConsoleUI {
     private LogViewerHost logViewer;
     private TuningPane tuningPane;
     /** Set up with the Tuning tab; until then (and in log viewer mode) the tab bar's search box is hidden. */
-    private SettingsSearchPopup.Launcher settingsSearch;
-    private final JTextField settingsSearchBox = SettingsSearchPopup.createSearchBox((text, anchor) -> {
-        if (settingsSearch != null) {
-            settingsSearch.show(text, anchor);
-        }
-    });
+    private final JTextField settingsSearchBox = SettingsSearchPopup.createSearchBox();
     private Component gaugesTab;
     private Component tuningTab;
     private SensorCentral.FullOutputLease unclassifiedTabLease;
@@ -127,11 +125,12 @@ public class ConsoleUI {
 
     public ConsoleUI(String port, SerialPortType serialPortType, ConnectivityContext connectivityContext) {
         this(new UIContext(connectivityContext.getConnectedEcuTarget()), port, serialPortType, false,
-            null, null, null, null, connectivityContext);
+            null, null, null, null, connectivityContext, idleUpdateCoordinator());
     }
 
     public ConsoleUI(UIContext uiContext, String port, SerialPortType serialPortType, boolean alreadyConnected, ConnectivityContext connectivityContext) {
-        this(uiContext, port, serialPortType, alreadyConnected, null, null, null, null, connectivityContext);
+        this(uiContext, port, serialPortType, alreadyConnected, null, null, null, null,
+            connectivityContext, idleUpdateCoordinator());
     }
 
     /**
@@ -139,14 +138,22 @@ public class ConsoleUI {
      * instead of opening a second window (#9715).
      */
     public ConsoleUI(UIContext uiContext, String port, SerialPortType serialPortType, boolean alreadyConnected, JFrame reuseFrame, ConnectivityContext connectivityContext) {
-        this(uiContext, port, serialPortType, alreadyConnected, null, null, reuseFrame, null, connectivityContext);
+        this(uiContext, port, serialPortType, alreadyConnected, null, null, reuseFrame, null,
+            connectivityContext, idleUpdateCoordinator());
     }
 
     public ConsoleUI(UIContext uiContext, String port, SerialPortType serialPortType, boolean alreadyConnected,
                      JFrame reuseFrame, UnsupportedEcuCardHost unsupportedEcuHost,
                      ConnectivityContext connectivityContext) {
         this(uiContext, port, serialPortType, alreadyConnected, null, null, reuseFrame,
-            unsupportedEcuHost, connectivityContext);
+            unsupportedEcuHost, connectivityContext, idleUpdateCoordinator());
+    }
+
+    public ConsoleUI(UIContext uiContext, String port, SerialPortType serialPortType, boolean alreadyConnected,
+                     JFrame reuseFrame, UnsupportedEcuCardHost unsupportedEcuHost,
+                     ConnectivityContext connectivityContext, SoftwareUpdateCoordinator softwareUpdateCoordinator) {
+        this(uiContext, port, serialPortType, alreadyConnected, null, null, reuseFrame,
+            unsupportedEcuHost, connectivityContext, softwareUpdateCoordinator);
     }
 
     /**
@@ -164,13 +171,26 @@ public class ConsoleUI {
      * {@code reuseFrame} instead of opening a second window — same handoff the online path uses (#9715).
      */
     public ConsoleUI(UIContext uiContext, IniFileModel ini, ConfigurationImage initialImage, JFrame reuseFrame, ConnectivityContext connectivityContext) {
-        this(uiContext, null, SerialPortType.Unknown, false, ini, initialImage, reuseFrame, null, connectivityContext);
+        this(uiContext, null, SerialPortType.Unknown, false, ini, initialImage, reuseFrame, null,
+            connectivityContext, idleUpdateCoordinator());
     }
 
     public ConsoleUI(UIContext uiContext, IniFileModel ini, ConfigurationImage initialImage, JFrame reuseFrame,
                      UnsupportedEcuCardHost unsupportedEcuHost, ConnectivityContext connectivityContext) {
         this(uiContext, null, SerialPortType.Unknown, false, ini, initialImage, reuseFrame,
-            unsupportedEcuHost, connectivityContext);
+            unsupportedEcuHost, connectivityContext, idleUpdateCoordinator());
+    }
+
+    public ConsoleUI(UIContext uiContext, IniFileModel ini, ConfigurationImage initialImage, JFrame reuseFrame,
+                     UnsupportedEcuCardHost unsupportedEcuHost, ConnectivityContext connectivityContext,
+                     SoftwareUpdateCoordinator softwareUpdateCoordinator) {
+        this(uiContext, null, SerialPortType.Unknown, false, ini, initialImage, reuseFrame,
+            unsupportedEcuHost, connectivityContext, softwareUpdateCoordinator);
+    }
+
+    private static SoftwareUpdateCoordinator idleUpdateCoordinator() {
+        return new SoftwareUpdateCoordinator(
+            CompletableFuture.completedFuture(Autoupdate.UpdateOutcome.SKIPPED));
     }
 
     /**
@@ -224,7 +244,8 @@ public class ConsoleUI {
     private ConsoleUI(UIContext uiContext, String port, SerialPortType serialPortType,
                       boolean alreadyConnected, IniFileModel offlineIni, ConfigurationImage offlineImage,
                       JFrame reuseFrame, UnsupportedEcuCardHost existingUnsupportedEcuHost,
-                      ConnectivityContext connectivityContext) {
+                      ConnectivityContext connectivityContext,
+                      SoftwareUpdateCoordinator softwareUpdateCoordinator) {
         this.uiContext = uiContext;
         this.connectivityContext = connectivityContext;
         LinkManager linkManager = uiContext.getLinkManager();
@@ -284,7 +305,8 @@ public class ConsoleUI {
         JPanel consoleCard = new JPanel(new BorderLayout());
         consoleCard.add(tabbedPane.getContent(), BorderLayout.CENTER);
         rootPanel.add(consoleCard, "console");
-        MainFrame mainFrame = new MainFrame(this, tabbedPane, reuseFrame, unsupportedEcuHost);
+        MainFrame mainFrame = new MainFrame(this, tabbedPane, reuseFrame, unsupportedEcuHost,
+            softwareUpdateCoordinator);
         // One status strip under every tab, after MainFrame has set the Record button factory. Its
         // on-screen log buffer size is the Messages tab's setting.
         Node messagesConfig = getConfig().getRoot().getChild("messages");
@@ -393,6 +415,7 @@ public class ConsoleUI {
 
             // record a log, then view it: near the live gauges, after Tuning which is inserted between them
             logViewer = new LogViewerHost(getConfig().getRoot().getChild("log_viewer"));
+            mainFrame.setLogViewerHost(logViewer);
             logViewer.setConfigSaver(() -> getConfig().save());
             logViewer.setIniSupplier(() -> uiContext.iniFileState.getIniFileModel());
             // the histogram can bin by a tune table's axes: the working tune, offline edits included
@@ -400,13 +423,16 @@ public class ConsoleUI {
             // the sidebar lists the logging profiles and can save a list as one
             logViewer.setLoggingProfiles(mainFrame.loggingProfiles());
             tabbedPane.addTab(LogViewerHost.TITLE, logViewer);
-            mainFrame.setLogViewerActions(file -> {
+            Consumer<File> openLog = file -> {
                 tabbedPane.selectTab(LogViewerHost.TITLE);
                 logViewer.open(file);
-            }, () -> {
+                raiseFrame(frame);
+            };
+            mainFrame.setLogViewerActions(openLog, () -> {
                 tabbedPane.selectTab(LogViewerHost.TITLE);
                 logViewer.chooseAndOpen();
             }, logViewer::recordingStopped);
+            setForwardedLogOpener(openLog);
 
             MessagesPane messagesPane = new MessagesPane(uiContext, getConfig().getRoot().getChild("messages"));
             installTextZoom(messagesPane.getContent(), "messages", messagesPane.getZoomableText());
@@ -504,6 +530,7 @@ console live data tab is broken #8402
                     return;
                 }
                 TuningPane tp = new TuningPane(uiContext, offlineImage, getConfig().getRoot().getChild("tuning"));
+                tp.setDialogOwner(mainFrame.getFrame().getFrame());
                 tuningHolder[0] = tp;
                 tuningPane = tp;
                 tp.setErrorHandler(mainFrame::showMessageOverlay);
@@ -512,11 +539,14 @@ console live data tab is broken #8402
                 if (isOffline && offlineImage != null) {
                     tp.seedOfflineImage(offlineImage, null);
                 }
-                mainFrame.setExitRequestHandler(() ->
-                        tp.requestExit(mainFrame,
-                            () -> mainFrame.getFrame().getFrame().dispose(),
+                mainFrame.setExitRequestHandler(exit ->
+                        tp.requestExit(mainFrame, exit,
                             deviceSessionManager.getState() == SessionState.FLASHING));
                 mainFrame.setTuneActions(tp.getLoadTuneAction(), tp.getSaveTuneAction(), tp.getSaveTuneAsAction());
+                mainFrame.setRestorePointActions(tp.getCreateRestorePointAction(), tp.getRestorePointsAction());
+                if (gaugesPanel != null) {
+                    gaugesPanel.setTuneControls(tp.createMirrorTuneControls());
+                }
                 if (UiProperties.isPinoutEnabled()) {
                     tp.setNavigateToPinout(new PinoutLink() {
                         @Override
@@ -553,18 +583,23 @@ console live data tab is broken #8402
                 lazyTuneAction(LoadTuneHelper.LOAD_TUNE_TEXT, buildTuning, () -> tuningHolder[0].getLoadTuneAction()),
                 lazyTuneAction(LoadTuneHelper.SAVE_TUNE_TEXT, buildTuning, () -> tuningHolder[0].getSaveTuneAction()),
                 lazyTuneAction(LoadTuneHelper.SAVE_TUNE_AS_TEXT, buildTuning, () -> tuningHolder[0].getSaveTuneAsAction()));
+            mainFrame.setRestorePointActions(
+                lazyTuneAction(LoadTuneHelper.CREATE_RESTORE_POINT_TEXT, buildTuning,
+                    () -> tuningHolder[0].getCreateRestorePointAction()),
+                lazyTuneAction(LoadTuneHelper.RESTORE_POINTS_TEXT, buildTuning,
+                    () -> tuningHolder[0].getRestorePointsAction()));
 
             // Ctrl+K: search the Tuning pages from any tab and open one floating over it, without
             // switching to Tuning (built in the background when needed).
             JFrame consoleFrame = mainFrame.getFrame().getFrame();
-            settingsSearch = SettingsSearchPopup.install(consoleFrame, () -> {
+            SettingsSearchPopup.install(consoleFrame, settingsSearchBox, () -> {
                 if (deviceSessionManager.getState() == SessionState.FLASHING) {
                     return null;
                 }
                 buildTuning.run();
-                return SettingsPageIndex.build(uiContext.iniFileState.getIniFileModel(),
+                return new SettingsSearchPopup.Source(uiContext.iniFileState.getIniFileModel(),
                     tuningHolder[0].getTuneImage());
-            }, page -> tuningHolder[0].openSettingsWindow(consoleFrame, page.getKey()));
+            }, (pageKey, fieldKey) -> tuningHolder[0].openSettingsWindow(consoleFrame, pageKey, fieldKey));
             settingsSearchBox.setVisible(true);
 
             // Restore detached calibration windows even when another tab was selected at exit.
@@ -658,6 +693,15 @@ console live data tab is broken #8402
                 tabbedPane.selectTab("Tuning");
                 tuningHolder[0].navigateToField(dialogKey, fieldKey);
             });
+            // Auxiliary tabs edit Tuning's working image, including changes still waiting for upload.
+            uiContext.setTuneEditor(edit -> {
+                if (deviceSessionManager.getState() == SessionState.FLASHING) {
+                    return false;
+                }
+                buildTuning.run();
+                return tuningHolder[0].applyEdit(edit);
+            });
+            pinoutPane.setTuneEditor(uiContext::applyTuneEdit);
 
             // Build eagerly if Tuning was the user's last-opened tab (shown immediately on startup).
             if (savedTab.is("Tuning", tuningIndex)) {
@@ -723,7 +767,7 @@ console live data tab is broken #8402
                 && !unsupportedEcuHost.isBlocking());
         AutoupdateUtil.setAppIcon(mainFrame.getFrame().getFrame());
 
-        unsupportedEcuHost.setNormalContent(mainFrame.wrapContentWithInstallerBanner(rootPanel));
+        unsupportedEcuHost.setNormalContent(mainFrame.wrapContentWithBanners(rootPanel));
         mainFrame.getFrame().getFrame().addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosed(WindowEvent e) {
@@ -899,7 +943,8 @@ console live data tab is broken #8402
         AutotestLogging.suspendLogging = getConfig().getRoot().getBoolProperty(GaugesPanel.DISABLE_LOGS);
         commonUiStartup();
 // not very useful?        VersionChecker.start();
-        SwingUtilities.invokeAndWait(() -> awtCode(args, updateOutcome));
+        SoftwareUpdateCoordinator softwareUpdateCoordinator = new SoftwareUpdateCoordinator(updateOutcome);
+        SwingUtilities.invokeAndWait(() -> awtCode(args, softwareUpdateCoordinator));
     }
 
     /**
@@ -969,7 +1014,11 @@ console live data tab is broken #8402
         }
     }
 
-    private static void awtCode(String[] args, CompletableFuture<Autoupdate.UpdateOutcome> updateOutcome) {
+    private static void awtCode(String[] args, SoftwareUpdateCoordinator softwareUpdateCoordinator) {
+        File initialLog = logFileArgument(args);
+        if (initialLog != null && JustOneInstance.openLogInRunningInstance(initialLog)) {
+            System.exit(0);
+        }
         if (JustOneInstance.isAlreadyRunning()) {
             int result = JOptionPane.showConfirmDialog(createOnTopParent(), "Looks like another instance is already running. Do you really want to start another instance?",
                 TITLE, JOptionPane.YES_NO_OPTION);
@@ -977,11 +1026,15 @@ console live data tab is broken #8402
                 System.exit(-1);
             }
         }
-        JustOneInstance.onStart();
+        JustOneInstance.onStart(file -> {
+            if (LogFiles.isSupported(file.getName())) {
+                SwingUtilities.invokeLater(() -> FORWARDED_LOGS.submit(file));
+            }
+        });
 
         try {
-            boolean isPortDefined = args.length > 0;
-            boolean isBaudRateDefined = args.length > 1;
+            boolean isPortDefined = initialLog == null && args.length > 0;
+            boolean isBaudRateDefined = isPortDefined && args.length > 1;
             if (isBaudRateDefined)
                 BaudRateHolder.INSTANCE.baudRate = Integer.parseInt(args[1]);
 
@@ -1000,17 +1053,57 @@ console live data tab is broken #8402
             // touches the production connectivity singleton; everything below receives it as a parameter.
             ConnectivityContext connectivityContext = ProductionConnectivity.CONTEXT;
             if (isPortDefined) {
-                new ConsoleUI(port, SerialPortType.Unknown, connectivityContext);
+                new ConsoleUI(new UIContext(connectivityContext.getConnectedEcuTarget()), port,
+                    SerialPortType.Unknown, false, null, null, connectivityContext,
+                    softwareUpdateCoordinator);
             } else {
                 for (String p : LinkManager.getCommPorts())
                     MessagesCentral.getInstance().postMessage(Launcher.class, "Available port: " + p);
                 StartupFrame startupFrame = new StartupFrame(connectivityContext,
-                    new UIContext(connectivityContext.getConnectedEcuTarget()), updateOutcome);
+                    new UIContext(connectivityContext.getConnectedEcuTarget()), softwareUpdateCoordinator, initialLog);
                 startupFrame.showUi();
             }
 
         } catch (Throwable e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** A supported log passed by the launcher, or null when the first argument belongs to the port/tool path. */
+    static File logFileArgument(String[] args) {
+        return args.length > 0 && LogFiles.isSupported(args[0]) ? new File(args[0]) : null;
+    }
+
+    static void setForwardedLogOpener(Consumer<File> opener) {
+        FORWARDED_LOGS.setOpener(opener);
+    }
+
+    static void raiseFrame(JFrame frame) {
+        frame.setExtendedState(frame.getExtendedState() & ~Frame.ICONIFIED);
+        frame.toFront();
+        frame.requestFocus();
+    }
+
+    /** Keeps requests that arrive during startup until either startup or the full console has a viewer. */
+    static final class ForwardedLogRequests {
+        private Consumer<File> opener;
+        private File pending;
+
+        void submit(File file) {
+            if (opener == null) {
+                pending = file;
+            } else {
+                opener.accept(file);
+            }
+        }
+
+        void setOpener(Consumer<File> opener) {
+            this.opener = opener;
+            if (pending != null) {
+                File file = pending;
+                pending = null;
+                opener.accept(file);
+            }
         }
     }
 }

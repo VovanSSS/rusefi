@@ -76,6 +76,7 @@ public:
 	 * channels even though they all share the static timerCallback address.
 	 */
 	PwmConfig* m_nextInPwmList = nullptr;
+	bool m_registeredForStats = false;
 
 	/**
 	 * We need to handle zero duty cycle and 100% duty cycle in a special way
@@ -203,4 +204,3 @@ void copyPwmParameters(PwmConfig *state, MultiChannelStateSequence const * seq);
  * names which soft-PWM channel is loading the microsecond executor.
  */
 void printPwmStats();
-

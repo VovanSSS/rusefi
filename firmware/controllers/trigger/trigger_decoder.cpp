@@ -29,6 +29,13 @@
 #include "transition_events.h"
 #include "board_overrides.h"
 
+#if IS_WINDOWS_COMPILER
+// COFF weak externals need the fallback in the calling translation unit.
+// A separate weak body leaves the call unresolved (or zero with a weak
+// declaration). ELF/ARM keeps defaults separate so LTO honors board overrides.
+#include "trigger_decoder_hooks.inc"
+#endif
+
 std::optional<setup_custom_board_overrides_type> custom_board_TriggerResetState;
 
 /**
@@ -313,6 +320,15 @@ void PrimaryTriggerDecoder::onTriggerError() {
 			// Instant RPM data is now also probably trash, discard it
 			engine->triggerCentral.instantRpm.resetInstantRpm();
 			engine->rpmCalculator.lastTdcTimer.init();
+
+			// Each ignition and injection event keeps the mode it chose when it was last
+			// prepared, and only chooses again after it next fires. Engine phase is no longer
+			// known, so make them all choose again now, otherwise each one fires once more in
+			// sequential mode on a phase that is now a guess. [tag:injection_phase_sync]
+#if EFI_ENGINE_CONTROL
+			engine->ignitionEvents.isReady = false;
+			engine->injectionEvents.invalidate();
+#endif // EFI_ENGINE_CONTROL
 		}
 	#pragma GCC diagnostic pop
 }
@@ -428,8 +444,6 @@ void TriggerDecoderBase::onShaftSynchronization(
 		const efitick_t nowNt,
 		const TriggerWaveform& triggerShape) {
 	if (wasSynchronized) {
-		// a full trigger revolution just closed: remember its duration for
-		// the minimum-elapsed-time sync gate (decodeTriggerEvent)
 		lastFullRevolutionDurationNt = nowNt - startOfCycleNt;
 	}
 
@@ -629,7 +643,13 @@ expected<TriggerDecodeResult> TriggerDecoderBase::decodeTriggerEvent(
 			// it was needed.
 			uint32_t expectedCount = triggerShape.getExpectedEventCount(triggerWheel);
 			uint32_t eventsSinceSync = currentCycle.eventCount[(int)triggerWheel];
-			bool atExpectedGapPosition = !wasSynchronized ||
+			// Keep upstream decoding for other boards and VVT sequence discovery.
+			// These gates support the board-specific relaxed tooth-count checks.
+			bool guardSyncPosition = get_board_override_result(custom_board_syncAcceptToothLoss, false)
+				|| get_board_override_result(custom_board_syncEarlyGapWhileCranking, false)
+				|| get_board_override_result(custom_board_syncGapHardening, false)
+				|| get_board_override_result(custom_board_requireValidatedSync, false);
+			bool atExpectedGapPosition = !guardSyncPosition || !wasSynchronized ||
 				(expectedCount == 0 || eventsSinceSync + 2 >= expectedCount);
 
 			// Minimum-elapsed-time gate: a REAL gap can only arrive roughly one
@@ -648,7 +668,7 @@ expected<TriggerDecodeResult> TriggerDecoderBase::decodeTriggerEvent(
 			// catch, the fastest real transition, compresses the next revolution
 			// to ~0.3-0.5x). The first sync and re-syncs after a desync have no
 			// previous revolution to compare against and stay exempt.
-			bool tooEarlyForSync = wasSynchronized
+			bool tooEarlyForSync = guardSyncPosition && wasSynchronized
 				&& lastFullRevolutionDurationNt > 0
 				&& (nowNt - startOfCycleNt) < lastFullRevolutionDurationNt / 4;
 

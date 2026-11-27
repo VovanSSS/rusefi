@@ -14,27 +14,58 @@
 #if EFI_CONFIGURATION_STORAGE || defined(EFI_UNIT_TEST)
 #include "storage.h"
 
+#if defined(EFI_FLASH_SERVICE)
+#include "board.h"
+// Own the board's flash service for the entire settings transaction. The
+// lower-level erase/program guards nest under this owner.
+struct SettingsFlashServiceGuard {
+    bool ready = boardFlashServiceBegin();
+    ~SettingsFlashServiceGuard() {
+        if (ready) {
+            boardFlashServiceEnd();
+        }
+    }
+};
+#endif
+
 // A failed settings write stays pending and is retried by the storage manager thread;
-// once it has been failing this long, checkSettingsWriteFailure() escalates to
+// once retries have kept failing for this long, checkSettingsWriteFailure() escalates to
 // configError so the TS user learns their changes are not persisted
 static constexpr float SETTINGS_WRITE_FAIL_ALERT_SEC = 10.0f;
 
+// started by the first failed attempt of a streak
 static Timer settingsWriteFailTimer;
 static bool settingsWriteFailing = false;
+// [tag:settings_write_keeps_failing] Latched by a failed attempt, never by elapsed time: the
+// storage manager makes no attempts while settings writes are deferred (engine running, see
+// storageAllowWriteID()), and none after it drops a request, so time passing since one failure
+// does not mean that anything keeps failing (#10711).
+static bool settingsWriteKeepsFailing = false;
 
 void trackSettingsWriteResult(bool success) {
 	if (success) {
-		settingsWriteFailing = false;
+		resetSettingsWriteFailure();
 	} else if (!settingsWriteFailing) {
 		settingsWriteFailing = true;
 		settingsWriteFailTimer.reset();
+	} else if (settingsWriteFailTimer.hasElapsedSec(SETTINGS_WRITE_FAIL_ALERT_SEC)) {
+		settingsWriteKeepsFailing = true;
 	}
 }
 
+void resetSettingsWriteFailure() {
+	settingsWriteFailing = false;
+	settingsWriteKeepsFailing = false;
+}
+
 // level-triggered producer evaluated from refreshConfigErrorState(); the auto-clear
-// once the condition goes away (e.g. a later retry succeeded) happens there
+// once the condition goes away (e.g. a later retry succeeded) happens there.
+// Scope: persistence only, that is "the tune in RAM did not reach flash". A problem with the
+// content of the tune is a different condition with its own state and its own producer in
+// refreshConfigErrorState(); it does not belong here. Without settings storage there is
+// nothing to fail, hence the stub below.
 bool checkSettingsWriteFailure() {
-	if (settingsWriteFailing && settingsWriteFailTimer.hasElapsedSec(SETTINGS_WRITE_FAIL_ALERT_SEC)) {
+	if (settingsWriteKeepsFailing) {
 		configError("Settings write keeps failing - your changes are NOT saved to flash");
 		return true;
 	}
@@ -114,6 +145,17 @@ bool writeToFlashNowImpl() {
 	persistentState.size = sizeof(persistentState);
 	persistentState.version = FLASH_DATA_VERSION;
 	persistentState.crc = persistentState.getCrc();
+
+#if defined(EFI_FLASH_SERVICE)
+	SettingsFlashServiceGuard flashGuard;
+	if (!flashGuard.ready) {
+		// No flash write has started. Returning false leaves this settings request
+		// pending in the storage manager, which retries it on its 100 ms loop.
+		// Repeated failures surface through checkSettingsWriteFailure().
+		trackSettingsWriteResult(false);
+		return false;
+	}
+#endif
 
 	// Do actual write
 	auto result1 = storageWrite(EFI_SETTINGS_RECORD_ID, (uint8_t *)&persistentState, sizeof(persistentState));

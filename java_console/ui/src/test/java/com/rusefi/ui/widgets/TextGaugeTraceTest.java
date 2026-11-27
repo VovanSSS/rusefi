@@ -18,6 +18,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -36,7 +37,7 @@ class TextGaugeTraceTest {
         IniFileModel ini = mock(IniFileModel.class);
         when(ini.getGauge("afr1Gauge")).thenReturn(afr);
         UIContext uiContext = new UIContext();
-        uiContext.setIniFileModelForOffline(ini);
+        uiContext.iniFileState.setIniFileModelForTest(ini);
         return uiContext;
     }
 
@@ -57,7 +58,7 @@ class TextGaugeTraceTest {
     @Test
     void unknownChannelDrawsNothing() {
         UIContext uiContext = new UIContext();
-        uiContext.setIniFileModelForOffline(mock(IniFileModel.class));
+        uiContext.iniFileState.setIniFileModelForTest(mock(IniFileModel.class));
 
         TextGauge gauge = new TextGauge(uiContext, "noSuchGauge", new Node(), name -> { });
         try {
@@ -98,10 +99,39 @@ class TextGaugeTraceTest {
         }
     }
 
+    /**
+     * Creating a card while disconnected must not queue a trace reset behind the caller's back:
+     * tests feed readings from the test thread right after construction, and a reset that lands on
+     * the Swing thread in between forgets the reading (seen as a 0.5-versus-NaN failure on CI).
+     */
+    @Test
+    void constructionDoesNotForgetAReadingAddedBeforeTheSwingThreadCatchesUp() throws Exception {
+        UIContext uiContext = withAfrGauge();
+        CountDownLatch holdSwingThread = new CountDownLatch(1);
+        SwingUtilities.invokeLater(() -> {
+            try {
+                holdSwingThread.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        TextGauge gauge = new TextGauge(uiContext, "afr1Gauge", new Node(), name -> { });
+        try {
+            gauge.getTraceForTests().add(14.7);
+            holdSwingThread.countDown();
+            SwingUtilities.invokeAndWait(() -> { });
+            // 14.7 halfway through the 10..19.4 ini range
+            assertEquals(0.5, gauge.getTraceForTests().fraction(), 1e-9);
+        } finally {
+            holdSwingThread.countDown();
+            gauge.destroy();
+        }
+    }
+
     @Test
     void noScaleItemForAGaugeTheIniDoesNotKnow() {
         UIContext uiContext = new UIContext();
-        uiContext.setIniFileModelForOffline(mock(IniFileModel.class));
+        uiContext.iniFileState.setIniFileModelForTest(mock(IniFileModel.class));
         TextGauge gauge = new TextGauge(uiContext, "noSuchGauge", new Node(), name -> { });
         try {
             assertEquals(0, gauge.createPopupMenu(uiContext, name -> { }).getComponentCount());

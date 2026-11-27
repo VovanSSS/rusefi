@@ -290,6 +290,15 @@ and strings are excluded from this raw recorder. It acquires a full-output
 lease and writes a row only from a complete output snapshot of the current
 poll generation. Stop closes the file and releases the lease.
 
+`BinarySensorLog` puts a float `Time` field (seconds since the first row)
+ahead of the recorded channels in every profile (`[tag:mlg_time_field]`).
+rusEFI Online (msqur, `src/mlg.format.php`) finds fields by normalized
+name and refuses a log lacking any of `time`, `rpm`, `clt`, `tps`,
+`throttle_pedal_position`, `air_fuel_ratio`, `fuel_target_afr`, `fuel_ve`,
+`vehicle_speed`, `etb_duty` or a trigger error counter. The block
+timestamps do not count as time there. The Full profile records all of
+them; a reduced logging profile is accepted only if it keeps those channels.
+
 The [`LogViewerHost`](../../java_console/ui/src/main/java/com/rusefi/ui/logview/LogViewerHost.java)
 opens `.mlg` and `.msl` files through its button, Ctrl+O, file drop, or
 View Last Log. Loading runs in the background. If opening a replacement
@@ -334,6 +343,28 @@ for related device transition details.
 updates the **Console application** itself. It checks in the background
 when enabled; a downloaded replacement JAR is finalized on the next
 launch. That path is separate from flashing ECU firmware through Device.
+
+### Console channel and ECU firmware branch
+
+The Console software channel is independent of the connected ECU's firmware
+branch. A development Console stays on its software channel when managing a
+Lima or Lima-Dev ECU. Ordinary ECU updates resolve firmware for the live ECU's
+board and branch, not the firmware shipped with the Console. Downloads are
+isolated from the installed Console and checked against their release metadata
+before use. Unknown identities and mismatched artifacts block automatic updates.
+
+A connected Lima ECU offers separate **Switch to Lima-dev** and
+**Switch to dev** actions. A Lima-Dev ECU offers only **Switch to dev**.
+All branch switches require a warning confirmation; cancelling does not start
+a firmware job. Switching back to Lima or from Dev to Lima-Dev is not offered.
+After a successful switch, ordinary updates
+follow the newly installed ECU branch. Existing tune backup and migration rules
+still apply; review the update report and settings before using the ECU.
+
+The main title bar distinguishes the Console channel from the ECU firmware
+label. Two clown-face markers identify a connected Dev or Lima-Dev ECU, not a
+development Console installation. Stable Lima and Kansas, disconnected or
+offline sessions, and bootloader states do not show those markers.
 
 ## Main-window composition and availability
 

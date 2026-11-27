@@ -38,6 +38,11 @@ public class ImmutableIniFileModel implements IniFileModel {
     private final List<String> lambdaTargetTables;
     private final List<VeAnalyzeFilter> veAnalyzeFilters;
     private final List<EventTriggerModel> eventTriggers;
+    private final Set<String> requiresPowerCycle;
+    private final Map<String, String> maintainedPcVariableExpressions;
+    private final Map<String, Double> pcVariableDefaults;
+    private final Set<String> pcScalarVariables;
+    private final Set<String> pcVariableNames;
 
     private static <V> Map<String, V> copyWithCaseInsensitiveKeys(Map<String, V> source) {
         LowercaseHashMap<V> result = new LowercaseHashMap<>(source.size() * 2);
@@ -81,8 +86,13 @@ public class ImmutableIniFileModel implements IniFileModel {
                                  Map<String, String> controllerCommands,
                                  List<VeAnalyzeMap> veAnalyzeMaps,
                                  List<String> lambdaTargetTables,
-                                 List<VeAnalyzeFilter> veAnalyzeFilters,
-                                 List<EventTriggerModel> eventTriggers) {
+                                  List<VeAnalyzeFilter> veAnalyzeFilters,
+                                  List<EventTriggerModel> eventTriggers,
+                                  Collection<String> requiresPowerCycle,
+                                  Map<String, String> maintainedPcVariableExpressions,
+                                  Map<String, Double> pcVariableDefaults,
+                                  Collection<String> pcScalarVariables,
+                                  Collection<String> pcVariableNames) {
         this.signature = signature;
         this.blockingFactor = blockingFactor;
         this.defines = Collections.unmodifiableMap(new TreeMap<>(defines));
@@ -127,6 +137,19 @@ public class ImmutableIniFileModel implements IniFileModel {
         this.lambdaTargetTables = Collections.unmodifiableList(new ArrayList<>(lambdaTargetTables));
         this.veAnalyzeFilters = Collections.unmodifiableList(new ArrayList<>(veAnalyzeFilters));
         this.eventTriggers = Collections.unmodifiableList(new ArrayList<>(eventTriggers));
+        // field names compare case-insensitively, as in allIniFields
+        TreeSet<String> powerCycle = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        powerCycle.addAll(requiresPowerCycle);
+        this.requiresPowerCycle = Collections.unmodifiableSet(powerCycle);
+        this.maintainedPcVariableExpressions = copyWithCaseInsensitiveKeys(maintainedPcVariableExpressions);
+        this.pcVariableDefaults = copyWithCaseInsensitiveKeys(pcVariableDefaults);
+        TreeSet<String> pcScalars = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        pcScalars.addAll(pcScalarVariables);
+        this.pcScalarVariables = Collections.unmodifiableSet(pcScalars);
+        TreeSet<String> pcNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        pcNames.addAll(pcVariableNames);
+        pcNames.addAll(pcScalars);
+        this.pcVariableNames = Collections.unmodifiableSet(pcNames);
     }
 
     /**
@@ -167,6 +190,13 @@ public class ImmutableIniFileModel implements IniFileModel {
         if (blockingFactor == 0)
             throw new IllegalStateException("blockingFactor not found in " + iniFilePath);
         return blockingFactor;
+    }
+
+    @Override
+    public boolean isLittleEndian() {
+        // Sourced from the [Constants] 'endianness' line captured into protocolMeta; the
+        // whole wire protocol is little-endian, so an ini that omits it means little-endian.
+        return "little".equalsIgnoreCase(protocolMeta.getOrDefault("endianness", "little"));
     }
 
     @Override
@@ -405,5 +435,30 @@ public class ImmutableIniFileModel implements IniFileModel {
     @Override
     public List<EventTriggerModel> getEventTriggers() {
         return eventTriggers;
+    }
+
+    @Override
+    public Set<String> getRequiresPowerCycle() {
+        return requiresPowerCycle;
+    }
+
+    @Override
+    public Map<String, String> getMaintainedPcVariableExpressions() {
+        return maintainedPcVariableExpressions;
+    }
+
+    @Override
+    public Map<String, Double> getPcVariableDefaults() {
+        return pcVariableDefaults;
+    }
+
+    @Override
+    public Set<String> getPcScalarVariables() {
+        return pcScalarVariables;
+    }
+
+    @Override
+    public Set<String> getPcVariableNames() {
+        return pcVariableNames;
     }
 }

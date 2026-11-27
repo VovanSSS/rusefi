@@ -5,7 +5,9 @@
 #include "binary_mlg_logging.h"
 #include "mlg_field.h"
 #include "basic_configuration.h"
+#include "board_overrides.h"
 #include "flash_main.h"
+#include "second_tables.h"
 
 TEST(TunerStudioState, EngineStateLogField) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
@@ -283,6 +285,50 @@ TEST(TunerstudioCommands, burnFixRunsAfterCrc) {
 	EXPECT_EQ(engineConfiguration->mapExpAverageAlpha, 1);
 }
 
+TEST(TunerstudioCommands, SettingsBurnWithRejectedConfiguration) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	BufferTsChannel channel;
+	TunerStudio ts;
+	resetConfigurationWriteRequestCountForUnitTest();
+
+	// A false result must stop Burn even when the board validator does not throw.
+	const auto savedValidator = custom_board_validateConfig;
+	custom_board_validateConfig = +[](const engine_configuration_s*) { return false; };
+	ts.handleBurnCommand(&channel, TS_PAGE_SETTINGS);
+	EXPECT_TRUE(channel.settingsBurnPending);
+	EXPECT_EQ(0, getConfigurationWriteRequestCountForUnitTest());
+	ts.handleCrc32Check(&channel, TS_PAGE_SETTINGS, 0, sizeof(persistent_config_s));
+	custom_board_validateConfig = savedValidator;
+
+	EXPECT_FALSE(channel.settingsBurnPending);
+	EXPECT_EQ(0, getConfigurationWriteRequestCountForUnitTest());
+}
+
+TEST(TunerstudioCommands, ValidSettingsBurnQueuesWhileRunning) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	BufferTsChannel channel;
+	TunerStudio ts;
+	resetConfigurationWriteRequestCountForUnitTest();
+	engine->rpmCalculator.setRpmValue(1000);
+
+	ts.handleBurnCommand(&channel, TS_PAGE_SETTINGS);
+	EXPECT_EQ(0, getConfigurationWriteRequestCountForUnitTest());
+	ts.handleCrc32Check(&channel, TS_PAGE_SETTINGS, 0, sizeof(persistent_config_s));
+
+	EXPECT_TRUE(engine->rpmCalculator.isRunning());
+	EXPECT_EQ(1, getConfigurationWriteRequestCountForUnitTest());
+}
+
+TEST(TunerstudioCommands, SecondTablesBurnWithBrokenAxis) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	BufferTsChannel channel;
+	TunerStudio ts;
+	setArrayValues(secondTablesGetState()->secondIgnitionLoadBins, 0);
+
+	EXPECT_FATAL_ERROR(ts.handleBurnCommand(&channel, TS_PAGE_SECOND_TABLES));
+	EXPECT_EQ(0u, channel.writeIdx);
+}
+
 TEST(TunerstudioCommands, UnassignOutputsImmediateBurnPersistenceBehavior) {
 	// [tag:unassign_outputs] Persist independently of the preset refresh's suppressed TS Burn.
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
@@ -472,4 +518,52 @@ TEST(TunerstudioCommands, tuningDetectorDisabledDoesNotSuspendAfterVeWrite) {
 	EXPECT_FALSE(isTuningVeNow());
 
 	resetCalibrationTimerForTest();
+}
+
+// [tag:ts_chunk_write_payload_bound] TS_CHUNK_WRITE_COMMAND used to copy `count` bytes
+// from the receive buffer without comparing `count` with the received payload length.
+// A header-only frame then copied whatever followed the header in scratchBuffer (stale
+// data from earlier frames or, for larger counts, memory past the buffer) into the live
+// calibration, where a normal page read returns it. This test stays within scratchBuffer.
+TEST(TunerstudioCommands, writeChunkCountBeyondPayload) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	BufferTsChannel channel;
+
+	static constexpr uint16_t chunkOffset = 100;
+	static constexpr uint16_t chunkCount = 16;
+	static constexpr uint8_t staleByte = 0xA5;
+
+	uint8_t* configBytes = reinterpret_cast<uint8_t*>(config);
+	memset(configBytes + chunkOffset, 0, chunkCount);
+
+	// leftover bytes from an earlier, longer frame
+	memset(channel.scratchBuffer, staleByte, sizeof(channel.scratchBuffer));
+
+	// command byte + page/offset/count header, no content
+	const TunerStudioPageRWChunkRequest request{ TS_PAGE_SETTINGS, chunkOffset, chunkCount };
+	channel.scratchBuffer[0] = TS_CHUNK_WRITE_COMMAND;
+	memcpy(channel.scratchBuffer + 1, &request, sizeof(request));
+	const int incomingPacketSize = 1 + sizeof(request);
+
+	TunerStudio ts;
+	ts.handleWriteChunkFrame(&channel, channel.scratchBuffer + 1, incomingPacketSize - 1);
+
+	// rejected, and nothing the peer did not send reaches the calibration
+	EXPECT_EQ(channel.writeIdx, TS_ERROR_PACKET_SIZE);
+	EXPECT_EQ(st5TestBuffer[2], TS_RESPONSE_UNDERRUN);
+	for (size_t i = 0; i < chunkCount; i++) {
+		EXPECT_EQ(configBytes[chunkOffset + i], 0) << "index " << i;
+	}
+
+	// a frame carrying exactly `count` content bytes is still written
+	channel.reset();
+	uint8_t frame[1 + sizeof(request) + chunkCount];
+	frame[0] = TS_CHUNK_WRITE_COMMAND;
+	memcpy(frame + 1, &request, sizeof(request));
+	memset(frame + 1 + sizeof(request), 0x5A, chunkCount);
+	ts.handleWriteChunkFrame(&channel, reinterpret_cast<char*>(frame + 1), sizeof(request) + chunkCount);
+	EXPECT_EQ(st5TestBuffer[2], TS_RESPONSE_OK);
+	for (size_t i = 0; i < chunkCount; i++) {
+		EXPECT_EQ(configBytes[chunkOffset + i], 0x5A) << "index " << i;
+	}
 }

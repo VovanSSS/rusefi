@@ -102,6 +102,8 @@ void initOverrideSensors() {
 static void sensorStartUpOrReconfiguration(bool isFirstTime) {
 	initVbatt();
 	initMap();
+	initFuelLevel();
+	initMaf();
 	initTps();
 	initFluidPressure();
 	initThermistors();
@@ -133,8 +135,6 @@ void initNewSensors() {
 	initEgt();
 	initBaro();
 
-	initFuelLevel();
-	initMaf();
 
 	initOldAnalogInputs();
 	initAuxDigital();
@@ -171,6 +171,8 @@ void stopSensors() {
 	deinitTurbochargerSpeedSensor();
 	deinitAuxSpeedSensors();
 	deinitMap();
+	deinitFuelLevel();
+	deinitMaf();
 	deinitInputShaftSpeedSensor();
 	deinitOutputShaftSpeedSensor();
 	stopEgt();

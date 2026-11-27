@@ -47,6 +47,21 @@ configuration changed". It runs, in order:
 Online tuning of table cells does not count as a configuration change; only Burn (and
 console commands that call `incrementGlobalConfigurationVersion`) triggers this path.
 
+### Trigger reconstruction requires zero RPM
+
+`Engine::updateTriggerConfiguration()` prints
+`Skipping trigger configuration update: RPM > 0` and returns when the RPM sensor
+reports a positive value. This skips waveform construction, sync simulation, and
+output geometry preparation. At zero RPM (including an unavailable RPM sensor)
+it runs without a system lock. This gate does not stop other Burn callbacks or
+prevent incoming trigger edges during initialization.
+
+Skipped reconstruction is not deferred until engine stop. The configuration-change
+flow still records the new configuration in `activeConfiguration`, so another Burn
+with identical values may not detect a trigger change. Configure trigger geometry
+at zero RPM; if a stored change was skipped, restart the ECU with the engine stopped
+to initialize from the saved settings.
+
 ### `applyNewHardwareSettings()` - stop old, start new
 
 The invariant: **all stop methods run before any start method**, and stopping uses
@@ -118,6 +133,8 @@ reboot. That set is what `requiresPowerCycle` communicates to the tuner.
 cylindersCount`). TunerStudio uses them to warn the user that the change takes effect
 only after an ECU restart. Board config extensions
 (`@@BOARD_CONSTANTS_EXTENSIONS_FROM_FILE@@`) can append board-specific entries.
+The rusEFI console reads the same lines (`IniFileModel.getRequiresPowerCycle()`). Its Pinout
+tab flags such settings when assigning or swapping pins and in its Functions list.
 
 Note this is *advisory UI metadata only* - the firmware does not enforce it. The
 firmware-side truth is whether the subsystem participates in

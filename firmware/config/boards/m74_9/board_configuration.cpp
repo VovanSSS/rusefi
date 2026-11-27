@@ -1007,23 +1007,6 @@ void setup_custom_board_overrides() {
 	custom_board_allowFlashNow = []() {
 		return true;
 	};
-	// TS burns are rejected while the engine runs, same rationale as the
-	// storage-deferral gate above (the extra-page burns go straight to the
-	// flash from the TS thread).
-	// NOTE: do NOT copy the stoppedPolls debounce from custom_board_allowFlashNow
-	// here. That gate is polled every 100 ms by the storage manager while a
-	// deferred write is pending, so the counter can accumulate; a TS burn is a
-	// ONE-SHOT request (finishPendingBurn runs exactly once per burn), so a
-	// '10 consecutive polls' requirement can never be met and every burn gets
-	// refused even with the engine stopped (the 2026-08-26 bricked-tune report:
-	// 'TS burn skipped - engine is running' with the engine off). A single
-	// isStopped() check is the only workable policy here; the trigger-storm
-	// flap case that motivated the flash-gate debounce is a periodic-write
-	// concern and does not apply to an explicit user-initiated burn.
-	// DISABLED on user request: allow TS burns while the engine is running.
-	custom_board_allowTsBurn = []() {
-		return true;
-	};
 	// Tooth profile learning: the load/save housekeeping is switched off
 	// (stock-rollback test), and since 2026-08-23 the decoder CONSUMPTION is
 	// off too - triggerGetToothProfileFactor() in m74_9_tooth_diag.cpp returns

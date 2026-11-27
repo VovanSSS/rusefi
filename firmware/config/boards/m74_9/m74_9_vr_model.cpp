@@ -165,7 +165,7 @@ void m74_9VrModelSetK(const char* arg) {
 		return;
 	}
 
-	float k = atof(arg);
+	float k = static_cast<float>(atof(arg));
 	if (k < 0) {
 		efiPrintf("vrk: negative k rejected");
 		return;

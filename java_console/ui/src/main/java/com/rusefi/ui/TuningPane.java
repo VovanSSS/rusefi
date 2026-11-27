@@ -19,6 +19,9 @@ import com.rusefi.ui.widgets.tune.CalibrationDialogWidget;
 import com.rusefi.ui.widgets.tune.CalibrationPanelWorkspace;
 import com.rusefi.ui.widgets.tune.IndicatorStrip;
 import com.rusefi.ui.widgets.tune.PinoutLink;
+import com.rusefi.ui.widgets.tune.RestorePointsWindow;
+import com.rusefi.util.RestorePointStore;
+import com.rusefi.ui.basic.LoadTuneHelper;
 import com.rusefi.ui.widgets.tune.MainMenuTreeWidget;
 import com.rusefi.ui.widgets.tune.SettingHelpCard;
 import com.rusefi.ui.widgets.tune.TuningStyle;
@@ -55,6 +58,13 @@ public class TuningPane {
     private final UIContext uiContext;
     private final MainMenuTreeWidget left;
     private final TuningToolbarWidget toolbar;
+    private RestorePointsWindow restorePointsWindow;
+    private final Action restorePointsAction = new AbstractAction(LoadTuneHelper.RESTORE_POINTS_TEXT) {
+        @Override
+        public void actionPerformed(java.awt.event.ActionEvent e) {
+            openRestorePoints();
+        }
+    };
     private final TuneOperationStatusPanel loadStatusCard;
     private final CalibrationDialogWidget right;
     private final CalibrationPanelWorkspace workspace;
@@ -63,6 +73,14 @@ public class TuningPane {
     private final AtomicReference<ConfigurationImage> sessionImage = new AtomicReference<>();
     /** Single-element holder for the currently displayed menu key. Field so the connect handler can access it. */
     private final AtomicReference<String> currentKey = new AtomicReference<>();
+    /** [tag:unburned_marks] Re-marks the menu pages whenever the tune being edited is replaced. */
+    private final Consumer<ConfigurationImage> unburnedTreeListener = image -> {
+        if (SwingUtilities.isEventDispatchThread()) {
+            refreshUnburnedTree();
+        } else {
+            SwingUtilities.invokeLater(this::refreshUnburnedTree);
+        }
+    };
     /** [tag:offline_tune] The .ini the offline tune was loaded with — used to migrate edits if a different-signature ECU connects. */
     private IniFileModel offlineIni;
     private volatile boolean firmwareUpdateInProgress;
@@ -123,6 +141,9 @@ public class TuningPane {
             }
         );
 
+        // [tag:restore_points] the Burn note's link
+        toolbar.setShowRestorePoints(this::openRestorePoints);
+
         if (config != null) {
             gaugeStrip = new TextGaugeStrip(uiContext, config.getChild("gauge_strip"));
         }
@@ -157,26 +178,40 @@ public class TuningPane {
             currentKey.set(subMenu.getKey());
             right.update(subMenu.getKey(), uiContext.iniFileState.getIniFileModel(), sessionImage.get());
         });
+        // a setting found by the menu search: its page is shown now, the row is laid out on the next event
+        left.setOnSelectField(fieldKey -> SwingUtilities.invokeLater(() -> right.highlightField(fieldKey)));
 
         // All edit events (dialog fields, table cells, curve drags) flow through onConfigChange.
         // Text fields fire per-keystroke; the toolbar widget coalesces them into one undo point.
         workspace.setOnConfigChange(image -> {
-            ConfigurationImage previous = sessionImage.get();
-            // Update the session image BEFORE notifying the toolbar so refreshState() (and the
-            // Burn button gating) sees the new content, not the pre-edit state.
+            toolbar.onEdit(sessionImage.get());
             // Clone because workingImage is mutated in-place by further edits.
             sessionImage.set(image.clone());
-            toolbar.onEdit(previous);
+            // onEdit refreshed the label before the edit was stored; count this edit too
+            toolbar.refreshState();
             left.refreshExpressions(image);
             uiContext.fireConfigImageChanged(image);
         });
 
-        // Edits of fields on secondary TS pages (second VE/ignition tables) mark those pages
-        // dirty; the toolbar's Burn button writes + burns them separately from page 0.
-        right.setOnSecondaryEdit(() -> toolbar.onEdit(sessionImage.get()));
-
         // The "Show on connector" button on a pin-enum combo fires the current value upward.
         workspace.setOnShowInPinout(PinoutLink.forwarding(() -> navigateToPinout));
+        // [tag:settings_summary_line] a setting named in a page's summary line opens where it is edited
+        workspace.setSettingPageFinder(left::findPageWithField);
+
+        // [tag:unburned_marks] settings that differ from the last burned (or loaded) tune are marked
+        workspace.setBurnedImage(toolbar::getBaselineImage);
+        toolbar.setOnBaselineChanged(() -> {
+            workspace.refreshUnburnedMarks();
+            refreshUnburnedTree();
+        });
+        // every edit, undo, redo, discard and Pinout assignment announces the replaced tune here
+        uiContext.addConfigImageListener(unburnedTreeListener);
+        // offline the reference is the loaded tune: "Loaded: 440" instead of "Burned: 440"
+        uiContext.addOfflineModeListener(offline -> SwingUtilities.invokeLater(() -> {
+            if (!destroyed) {
+                workspace.refreshUnburnedMarks();
+            }
+        }));
 
         // Per-trigger edge-detection state: maps trigger index → previous boolean value.
         // ConcurrentHashMap because onSensorUpdate runs on the protocol thread while
@@ -238,8 +273,10 @@ public class TuningPane {
 
         // When the ECU disconnects (e.g. after a firmware flash or board swap), drop stale
         // undo/redo state so the next connection starts fresh, but preserve sessionImage
-        // and baselineImage so the user can continue editing offline. Edits are local until
-        // the Burn button is pressed; on reconnect we re-seed from the ECU below.
+        // and baselineImage so the user can continue editing offline.
+        // Without clearing sessionImage, the old board's image would be used as the diff
+        // baseline in uploadChangesWithoutBurn — but that's fine because on reconnect
+        // we re-seed from the ECU below.
         connectionStatusListener = isConnected -> {
             if (!isConnected) {
                 SwingUtilities.invokeLater(() -> {
@@ -256,6 +293,8 @@ public class TuningPane {
                     if (bp == null || bp.getControllerConfiguration() == null) {
                         return;
                     }
+                    boolean replacingOfflineData = uiContext.isOfflineMode();
+                    boolean hadWorkingSession = sessionImage.get() != null;
 
                     // [tag:offline_tune] If we were editing offline and have pending changes, ask the
                     // user what to do before the freshly-read ECU image overwrites their edits. If the
@@ -273,6 +312,9 @@ public class TuningPane {
                     uiContext.setOfflineMode(false);
                     toolbar.onEcuConnected();
                     sessionImage.set(bp.getControllerConfiguration().clone());
+                    if (replacingOfflineData || !hadWorkingSession) {
+                        toolbar.resetTuneFileBaseline(sessionImage.get());
+                    }
                     toolbar.setBaselineImage(sessionImage.get().clone());
                     left.refreshExpressions(sessionImage.get());
                     String key = currentKey.get();
@@ -289,6 +331,7 @@ public class TuningPane {
         northPanel.setLayout(new BoxLayout(northPanel, BoxLayout.Y_AXIS));
         TuningStyle.styleBar(northPanel);
         northPanel.setBorder(BorderFactory.createCompoundBorder(northPanel.getBorder(),
+            // [tag:tune_controls_position] the 4 px left inset is part of TuningToolbarWidget.CONTROLS_LEFT
             BorderFactory.createEmptyBorder(0, 4, 6, 4)));
         northPanel.add(withHelpChoices(toolbar.getPanel(), config, workspace::rebuildViews));
         indicatorStrip = new IndicatorStrip(() -> uiContext.iniFileState.getIniFileModel(),
@@ -317,17 +360,19 @@ public class TuningPane {
      * Opens a menu page in a floating settings window over whatever tab is shown, without switching
      * to Tuning. Works before the Tuning tab was ever opened.
      *
+     * @param fieldKey a setting to mark in the window, or null
      * @return false while there is no tune to show or the loaded INI has no such page
      */
-    public boolean openSettingsWindow(Window owner, String pageKey) {
+    public boolean openSettingsWindow(Window owner, String pageKey, String fieldKey) {
         workspace.restore(owner);
-        return workspace.openPanel(pageKey);
+        return workspace.openPanel(pageKey, fieldKey);
     }
 
     /** The tune being edited, including unsaved edits; null before one is loaded. */
     public ConfigurationImage getTuneImage() {
         return sessionImage.get();
     }
+
 
     public JPanel getContent() {
         return content;
@@ -346,6 +391,22 @@ public class TuningPane {
         updateEventTriggerDemand();
     }
 
+    /** [tag:unburned_marks] Dots the menu pages whose settings differ from the last burned tune. */
+    private void refreshUnburnedTree() {
+        if (!destroyed) {
+            left.refreshUnburned(sessionImage.get(), toolbar.getBaselineImage());
+        }
+    }
+
+    /** Keys of the menu pages marked as not burned. */
+    Set<String> getUnburnedPageKeysForTests() {
+        return left.getUnburnedPageKeys();
+    }
+
+    boolean isMenuPageDisabledForTests(String subMenuKey) {
+        return left.isPageDisabled(subMenuKey);
+    }
+
     public void destroy() {
         if (destroyed) {
             return;
@@ -356,6 +417,7 @@ public class TuningPane {
             gaugeStrip.destroy();
         }
         workspace.destroy();
+        uiContext.removeConfigImageListener(unburnedTreeListener);
         indicatorStrip.destroy();
         eventTriggerToken.remove();
         ConnectionStatusLogic.INSTANCE.removeListener(connectionStatusListener);
@@ -476,6 +538,37 @@ public class TuningPane {
         SwingUtilities.invokeLater(() -> right.highlightField(fieldKey));
     }
 
+    /**
+     * Applies a tune edit made outside Tuning, such as a pin assigned on the Pinout tab, exactly like an
+     * edit here: one undo step, sent to the ECU without burning, kept for Burn or Save. The page shown (and
+     * any detached panel) is redrawn from the edited tune, since it holds its own copy that would otherwise
+     * replace the edit on the next navigation.
+     *
+     * @return false when there is no tune to edit (not connected and no tune loaded)
+     */
+    public boolean applyEdit(Consumer<ConfigurationImage> edit) {
+        ConfigurationImage current = sessionImage.get();
+        if (current == null) {
+            BinaryProtocol bp = uiContext.getBinaryProtocol();
+            current = bp != null ? bp.getControllerConfiguration() : null;
+            if (current == null) {
+                return false;
+            }
+        }
+        ConfigurationImage edited = current.clone();
+        edit.accept(edited);
+        // an edit still being typed becomes its own undo step, then this one
+        toolbar.flushBeforeNavigate();
+        sessionImage.set(edited);
+        toolbar.onEdit(current);
+        toolbar.flushBeforeNavigate();
+        IniFileModel ini = uiContext.iniFileState.getIniFileModel();
+        right.update(currentKey.get(), ini, edited);
+        left.refreshExpressions(edited);
+        uiContext.fireConfigImageChanged(edited);
+        return true;
+    }
+
     // Package-private so tests check the dialog navigation shows.
     CalibrationDialogWidget getDialogForTests() {
         return right;
@@ -493,8 +586,79 @@ public class TuningPane {
         return toolbar.getSaveTuneAsAction();
     }
 
+    public Action getCreateRestorePointAction() {
+        return toolbar.getCreateRestorePointAction();
+    }
+
+    /** File › Restore Points… [tag:restore_points] */
+    public Action getRestorePointsAction() {
+        return restorePointsAction;
+    }
+
+    /** The INI dialog of Setup › Vehicle Information, which holds the Engine Metadata panel with Vehicle Name. */
+    static final String VEHICLE_INFORMATION_PAGE = "engineChars";
+    static final String ENGINE_METADATA_PAGE = "engineMetadata";
+
+    /** Opens the Restore Points window, or brings the open one to the front. */
+    void openRestorePoints() {
+        if (restorePointsWindow != null && restorePointsWindow.isShowing()) {
+            restorePointsWindow.show();
+            return;
+        }
+        Window owner = SwingUtilities.getWindowAncestor(content);
+        if (owner == null) {
+            owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow();
+        }
+        restorePointsWindow = new RestorePointsWindow(owner, toolbar.getRestorePointStore(),
+            () -> uiContext.iniFileState.getIniFileModel(), this::tuneToEdit, this::restoreTune,
+            toolbar.getCreateRestorePointAction());
+        Window settingsOwner = owner;
+        // Setup › Vehicle Information holds the Engine Metadata panel; its own page as a fallback
+        restorePointsWindow.setOpenVehicleName(() ->
+            openSettingsWindow(settingsOwner, VEHICLE_INFORMATION_PAGE, RestorePointStore.VEHICLE_NAME)
+                || openSettingsWindow(settingsOwner, ENGINE_METADATA_PAGE, RestorePointStore.VEHICLE_NAME));
+        restorePointsWindow.show();
+    }
+
+    /** The tune an edit applies to, as {@link #applyEdit} picks it. */
+    private ConfigurationImage tuneToEdit() {
+        ConfigurationImage current = sessionImage.get();
+        if (current == null) {
+            BinaryProtocol bp = uiContext.getBinaryProtocol();
+            current = bp != null ? bp.getControllerConfiguration() : null;
+        }
+        return current;
+    }
+
+    /** Puts a restore point's tune in place as one edit: undoable, unburned. */
+    boolean restoreTune(ConfigurationImage restored) {
+        boolean applied = applyEdit(image -> System.arraycopy(restored.getContent(), 0, image.getContent(), 0,
+            Math.min(restored.getSize(), image.getSize())));
+        if (applied) {
+            toolbar.showNote("Restore point put back as unburned changes");
+        }
+        return applied;
+    }
+
+    RestorePointsWindow getRestorePointsWindowForTests() {
+        return restorePointsWindow;
+    }
+
+    void setRestorePointStoreForTests(com.rusefi.util.RestorePointStore store) {
+        toolbar.setRestorePointStoreForTests(store);
+    }
+
+    /** Burn / Discard / Undo / Redo bound to this tune, for screens that open its settings windows. */
+    public JComponent createMirrorTuneControls() {
+        return toolbar.createMirrorControls();
+    }
+
     public void setErrorHandler(Consumer<String> errorHandler) {
         toolbar.setErrorHandler(errorHandler);
+    }
+
+    public void setDialogOwner(Window owner) {
+        toolbar.setDialogOwner(owner);
     }
 
     enum ExitPrompt {
@@ -571,6 +735,9 @@ public class TuningPane {
         toolbar.setBaselineImage(image.clone());
         // Remember which .ini these edits belong to so a different-signature ECU can migrate them.
         offlineIni = uiContext.iniFileState.getIniFileModel();
+        toolbar.resetTuneFileBaseline(image);
+        // Grey out the pages the loaded tune's INI menu conditions disable, as a connect does.
+        left.refreshExpressions(sessionImage.get());
         right.update(currentKey.get(), offlineIni, sessionImage.get());
         // Select the first dialog if none is selected yet
         if (dialogKey != null) {
@@ -613,7 +780,7 @@ public class TuningPane {
         if (firmwareUpdateInProgress) {
             return true;
         }
-        IniFileModel ecuIni = uiContext.iniFileState.getIniFileModel();
+        IniFileModel ecuIni = bp.getIniFileNullable();
         String ecuSig = (ecuIni != null) ? ecuIni.getSignature() : bp.signature;
         String offlineSig = (offlineIni != null) ? offlineIni.getSignature() : null;
         boolean sameSignature = offlineSig != null && offlineSig.equals(ecuSig);

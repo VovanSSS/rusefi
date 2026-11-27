@@ -451,6 +451,42 @@ TEST(etb, setpointRevLimit) {
 	EXPECT_NEAR(1, etb.getSetpoint().value_or(-1), 1e-4);
 }
 
+// The "ETB RPM Limit" indicator turns off once the limiter is turned off in the tune.
+TEST(etb, revLimitIndicatorClearsAfterLimiterDisabled) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+
+	engineConfiguration->etbRevLimitStart = 5000;
+	engineConfiguration->etbRevLimitRange = 750;
+
+	Sensor::setMockValue(SensorType::Tps1Primary, 0);
+	Sensor::setMockValue(SensorType::Tps1, 0.0f, true);
+	Sensor::setMockValue(SensorType::AcceleratorPedal, 0.0f, true);
+
+	EtbController etb;
+
+	StrictMock<MockVp3d> pedalMap;
+	EXPECT_CALL(pedalMap, getValue(_, _))
+		.WillRepeatedly([](float, float) {
+			return 80;
+		});
+	etb.init(DC_Throttle1, nullptr, nullptr, &pedalMap);
+
+	Sensor::setMockValue(SensorType::Rpm, 1000);
+	EXPECT_NEAR(80, etb.getSetpoint().value_or(-1), 1e-4);
+	EXPECT_FALSE(etb.etbRevLimitActive);
+
+	// limiter pulls the throttle back
+	Sensor::setMockValue(SensorType::Rpm, 5375);
+	EXPECT_NEAR(40, etb.getSetpoint().value_or(-1), 1e-4);
+	EXPECT_TRUE(etb.etbRevLimitActive);
+
+	// limiter turned off in the tune: the throttle is no longer limited...
+	engineConfiguration->etbRevLimitStart = 0;
+	EXPECT_NEAR(80, etb.getSetpoint().value_or(-1), 1e-4);
+	// ...and the indicator agrees
+	EXPECT_FALSE(etb.etbRevLimitActive);
+}
+
 TEST(etb, setpointNoPedalMap) {
 	EtbController etb;
 
@@ -732,6 +768,46 @@ TEST(etb, setOutputLimpHome) {
 	etb.setOutput(25.0f);
 }
 
+// The ETB duty channel reports what the motor is driven with: 0 while it is disabled,
+// whatever duty was requested.
+TEST(etb, dutyChannelReportsZeroWhileMotorDisabled) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	StrictMock<MockMotor> motor;
+
+	Sensor::setMockValue(SensorType::Tps1Primary, 0);
+	Sensor::setMockValue(SensorType::Tps1, 0.0f, true);
+	Sensor::setMockValue(SensorType::AcceleratorPedal, 0.0f, true);
+
+	EtbController etb;
+	etb.init(DC_Throttle1, &motor, nullptr, nullptr);
+
+	// paused: the motor is disabled and never given a duty
+	engineConfiguration->pauseEtbControl = true;
+	EXPECT_CALL(motor, disable(_)).Times(3);
+
+	etb.setOutput(25.0f);
+	EXPECT_EQ((uint8_t)EtbState::Paused, etb.state);
+	EXPECT_FLOAT_EQ(0, engine->outputChannels.etb1DutyCycle);
+
+	// control resumes: the driven duty is reported
+	engineConfiguration->pauseEtbControl = false;
+	EXPECT_CALL(motor, enable());
+	EXPECT_CALL(motor, set(0.25f));
+	etb.setOutput(25.0f);
+	EXPECT_FLOAT_EQ(25, engine->outputChannels.etb1DutyCycle);
+
+	// no valid output
+	etb.setOutput(unexpected);
+	EXPECT_FLOAT_EQ(0, engine->outputChannels.etb1DutyCycle);
+
+	// same in limp mode
+	engineConfiguration->pauseEtbControl = false;
+	getLimpManager()->fatalError();
+	etb.setOutput(40.0f);
+	EXPECT_EQ((uint8_t)EtbState::LimpProhibited, etb.state);
+	EXPECT_FLOAT_EQ(0, engine->outputChannels.etb1DutyCycle);
+}
+
 TEST(etb, closedLoopPid) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
 
@@ -801,6 +877,98 @@ TEST(etb, jamDetection) {
 
 	// Above the time limit, jam detected!
 	setTimeNowUs(1.1e6);
+	etb.checkJam(10, 16);
+	EXPECT_TRUE(etb.jamDetected);
+}
+
+// A DC motor used for something other than a throttle (wastegate, idle valve) is disabled when
+// there is no valid output, for example with position feedback lost. Throttle pause and limp
+// do not apply to it.
+TEST(etb, dcWastegateDisabledWithInvalidOutput) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	StrictMock<MockMotor> motor;
+
+	Sensor::setMockValue(SensorType::Tps1Primary, 0);
+	Sensor::setMockValue(SensorType::Tps1, 0.0f, true);
+	Sensor::setMockValue(SensorType::AcceleratorPedal, 0.0f, true);
+
+	EtbController etb;
+	etb.init(DC_Wastegate, &motor, nullptr, nullptr);
+
+	::testing::InSequence sequence;
+	EXPECT_CALL(motor, disable(_));
+	etb.setOutput(unexpected);
+	EXPECT_EQ((uint8_t)EtbState::NoOutput, etb.state);
+
+	// a valid output is driven again, even with throttle control paused and limp active
+	engineConfiguration->pauseEtbControl = true;
+	getLimpManager()->fatalError();
+	EXPECT_CALL(motor, enable());
+	EXPECT_CALL(motor, set(0.25f));
+	etb.setOutput(25.0f);
+	EXPECT_EQ((uint8_t)EtbState::NotEbt, etb.state);
+
+	EXPECT_CALL(motor, disable(_));
+	etb.setOutput(UnexpectedCode::Timeout);
+	EXPECT_EQ((uint8_t)EtbState::NoOutput, etb.state);
+}
+
+// Time spent not commanding the throttle (paused, disabled with the engine stopped, autotune)
+// is not jam time: once control resumes, a jam needs the position error to last for the timeout.
+TEST(etb, jamTimerRestartsAfterThrottleWasNotCommanded) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+
+	MockIgnitionController ignController;
+	EXPECT_CALL(ignController, getIgnState).WillRepeatedly(Return(true));
+	engine->module<IgnitionController>().set(&ignController);
+
+	Sensor::setMockValue(SensorType::Tps1Primary, 0);
+	Sensor::setMockValue(SensorType::Tps1, 0.0f, true);
+	Sensor::setMockValue(SensorType::AcceleratorPedal, 0.0f, true);
+
+	// Limit of 5%, 1 second
+	engineConfiguration->etbJamDetectThreshold = 5;
+	engineConfiguration->etbJamTimeout = 1;
+
+	::testing::NiceMock<MockMotor> motor;
+	EtbController etb;
+	etb.init(DC_Throttle1, &motor, nullptr, nullptr);
+
+	setTimeNowUs(0);
+	// commanded and on target
+	etb.checkJam(10, 10);
+	EXPECT_FALSE(etb.jamDetected);
+
+	// ten seconds paused: the plate rests at its default position, away from the target,
+	// while the control loop keeps running
+	engineConfiguration->pauseEtbControl = true;
+	for (int ms = 0; ms <= 10000; ms += 10) {
+		setTimeNowUs(ms * 1000);
+		etb.checkJam(10, 16);
+		etb.setOutput(25.0f);
+	}
+	EXPECT_FALSE(etb.jamDetected);
+	EXPECT_EQ((uint8_t)EtbState::Paused, etb.state);
+	EXPECT_EQ(etb.jamTimer, 0);
+
+	// control resumes: the first sample with an error is not a jam
+	engineConfiguration->pauseEtbControl = false;
+	etb.checkJam(10, 16);
+	EXPECT_FALSE(etb.jamDetected);
+
+	// 0.9 second with the error, not yet
+	setTimeNowUs(10.9e6);
+	etb.checkJam(10, 16);
+	EXPECT_FALSE(etb.jamDetected);
+
+	// the error lasted for the timeout: jammed
+	setTimeNowUs(11.1e6);
+	etb.checkJam(10, 16);
+	EXPECT_TRUE(etb.jamDetected);
+
+	// the limp manager now keeps the throttle disabled; the indicator stays on
+	etb.setOutput(25.0f);
+	EXPECT_EQ((uint8_t)EtbState::LimpProhibited, etb.state);
 	etb.checkJam(10, 16);
 	EXPECT_TRUE(etb.jamDetected);
 }

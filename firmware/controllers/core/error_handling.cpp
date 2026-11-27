@@ -848,7 +848,7 @@ bool warningVA(ObdCode code, bool reportToTs, const char *fmt, va_list args) {
 	}
 
 	// print Pxxxx (for standard OBD) or Cxxxx (for custom) prefix
-	size_t size = snprintf(warningBuffer, sizeof(warningBuffer), "%s%04d: ",
+	size_t size = chsnprintf(warningBuffer, sizeof(warningBuffer), "%s%04d: ",
 		ObdCodeIsCustom(code) ? "C" : "P", (int) code);
 
 	// fmt may be nullptr, so no additional information
@@ -961,7 +961,12 @@ static bool refreshRaisedConfigError = false;
 static uint32_t refreshRaisedSeq = 0;
 
 void refreshConfigErrorState() {
-	// core producers go here, worst first, before the board hook
+	// Core producers go here, worst first, before the board hook: one function per condition,
+	// chained with the same "if (!active)" pattern as the board hook below. A producer only
+	// reads state which its owner keeps up to date, calls configError() with its message while
+	// the condition holds and returns true; it must be cheap, this runs on every slow callback.
+	// Showing a message is all this does. A condition which must also stop the engine needs
+	// its own cut in LimpManager::updateState(), reading the same state.
 	bool active = checkSettingsWriteFailure();
 	if (!active) {
 		active = get_board_override_result(custom_board_updateConfigError, false);

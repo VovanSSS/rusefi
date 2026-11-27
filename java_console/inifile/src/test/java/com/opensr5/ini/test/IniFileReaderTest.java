@@ -5,6 +5,7 @@ import com.opensr5.ini.*;
 import com.opensr5.ini.field.ArrayIniField;
 import com.opensr5.ini.field.EnumIniField;
 import com.opensr5.ini.field.IniField;
+import com.opensr5.ini.field.PcVariableArrayIniField;
 import com.opensr5.ini.field.ScalarIniField;
 import com.rusefi.config.FieldType;
 import com.rusefi.ini.reader.IniFileReaderUtil;
@@ -35,6 +36,20 @@ public class IniFileReaderTest {
         assertEquals(0.1, IniField.parseDouble("{1/10}"), EPS);
         assertEquals(0.1, IniField.parseDouble("{0.1}"), EPS);
         assertEquals(0.1, IniField.parseDouble("0.1"), EPS);
+    }
+
+    @Test
+    public void pcVariableArrayWithSpacedDimensionsKeepsDefaults() {
+        String ini = "[PcVariables]\n"
+            + "wueAfrTargetOffset = array, S16, [ 2], \":1\", 0.1, 0.0, -3.0, 3.0, 1\n"
+            + "[ConstantsExtensions]\n"
+            + "defaultValue = wueAfrTargetOffset, -1.5 0\n";
+        IniFileModel model = readLines(fromString(ini));
+
+        PcVariableArrayIniField field = (PcVariableArrayIniField) model.findIniField("wueAfrTargetOffset").get();
+        assertEquals(2, field.getRows());
+        assertEquals(-1.5, field.getValues()[0][0], EPS);
+        assertEquals(0.0, field.getValues()[1][0], EPS);
     }
 
     @Test
@@ -212,6 +227,51 @@ public class IniFileReaderTest {
         byte[] expected = {'k', 0, 0, 0, 0, 0, 0};
 
         assertTrue(Arrays.equals(expected, ProtocolCommand.parse(crcProtocol).getBytes()));
+    }
+
+    @Test
+    public void testEndianness() {
+        String declared =
+                "[Constants]\n" +
+                        "endianness = little\n" +
+                        "page = 1\n" +
+                        "primingSquirtDurationMs\t\t\t= scalar, F32,\t96,\t\"*C\", 1.0, 0, -40, 200, 1\n";
+        IniFileModel declaredModel = readLines(IniFileReaderUtil.read(new ByteArrayInputStream(declared.getBytes())));
+        assertTrue(declaredModel.isLittleEndian());
+
+        String omitted =
+                "[Constants]\n" +
+                        "page = 1\n" +
+                        "primingSquirtDurationMs\t\t\t= scalar, F32,\t96,\t\"*C\", 1.0, 0, -40, 200, 1\n";
+        IniFileModel omittedModel = readLines(IniFileReaderUtil.read(new ByteArrayInputStream(omitted.getBytes())));
+        assertTrue(omittedModel.isLittleEndian());
+
+        String big =
+                "[Constants]\n" +
+                        "endianness = big\n" +
+                        "page = 1\n" +
+                        "primingSquirtDurationMs\t\t\t= scalar, F32,\t96,\t\"*C\", 1.0, 0, -40, 200, 1\n";
+        IniFileModel bigModel = readLines(IniFileReaderUtil.read(new ByteArrayInputStream(big.getBytes())));
+        assertFalse(bigModel.isLittleEndian());
+        assertEquals(java.nio.ByteOrder.BIG_ENDIAN, bigModel.getByteOrder());
+    }
+
+    @Test
+    public void testMetaInfoByteOrder() {
+        String common = "   nPages              = 1\n" +
+                SIGNATURE_UNIT_TEST +
+                PAGE_READ +
+                "ochBlockSize=1\n" +
+                "   pageSize            = 288\n";
+
+        IniFileMetaInfo omitted = new IniFileMetaInfoImpl(fromString(common));
+        assertEquals(java.nio.ByteOrder.LITTLE_ENDIAN, omitted.getByteOrder());
+
+        IniFileMetaInfo little = new IniFileMetaInfoImpl(fromString(common + "endianness = little\n"));
+        assertEquals(java.nio.ByteOrder.LITTLE_ENDIAN, little.getByteOrder());
+
+        IniFileMetaInfo big = new IniFileMetaInfoImpl(fromString(common + "endianness = big\n"));
+        assertEquals(java.nio.ByteOrder.BIG_ENDIAN, big.getByteOrder());
     }
 
     @Test

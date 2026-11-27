@@ -34,6 +34,7 @@ void setDefaultBasePins();
 void setDefaultSdCardParameters();
 
 void onBurnRequest();
+extern bool hasRememberedConfiguration;
 void incrementGlobalConfigurationVersion(const char * msg = "undef");
 
 void commonFrankensoAnalogInputs();
@@ -50,6 +51,8 @@ void loadConfiguration();
  */
 void resetConfigurationExt(configuration_callback_t boardCallback, engine_type_e engineType);
 void resetConfigurationExt(engine_type_e engineType);
+// [tag:config_reset_fast_callback] true while resetConfigurationExt() is rebuilding the live configuration
+bool isConfigurationResetInProgress();
 
 void rememberCurrentConfiguration();
 #endif /* __cplusplus */

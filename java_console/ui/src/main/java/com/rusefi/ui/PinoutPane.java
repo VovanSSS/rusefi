@@ -7,6 +7,8 @@ import com.opensr5.ini.DialogModel;
 import com.opensr5.ini.IniFileModel;
 import com.opensr5.ini.field.EnumIniField;
 import com.opensr5.ini.field.IniField;
+import com.opensr5.ini.field.StringIniField;
+import com.rusefi.ui.lua.LuaScriptPanel;
 import com.rusefi.binaryprotocol.BinaryProtocol;
 import com.rusefi.core.FileUtil;
 import com.rusefi.core.SignatureHelper;
@@ -102,8 +104,23 @@ public class PinoutPane {
     /** The connector switch in the toolbar; rebuilt for each board. */
     private final JPanel connectorSwitchHolder = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
     private final List<JToggleButton> connectorButtons = new ArrayList<>();
+    /** The board-wide list of pin settings, beside the connector pages. */
+    final PinoutFunctionsPage functionsPage = new PinoutFunctionsPage();
+    /** Pins (the connector pages) | Functions; shown while a board is. */
+    final JToggleButton pinsViewButton = SegmentedControl.segment("Pins");
+    final JToggleButton functionsViewButton = SegmentedControl.segment("Functions");
+    private final JPanel viewSwitchHolder = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+    private final CardLayout viewCards = new CardLayout();
+    /** The connector pages and the Functions view; null while no board is shown. */
+    private JPanel views;
+    /** Kept across boards and reconnects. */
+    private boolean showingFunctions;
     /** Callback fired on double-click of a pin row that has a tune field currently assigned to it. Args: dialogKey, fieldKey. */
     private BiConsumer<String, String> navigateToTune;
+    /** Applies a pin assignment to the tune being edited (Tuning's); null while Pinout only shows pins. */
+    private TuneEditor tuneEditor;
+    /** Shows the pin picker; tests replace the modal dialog. */
+    Consumer<PinAssignPanel> assignDialogOpener = panel -> PinAssignPanel.showDialog(content, panel);
     /** Latest config image observed via uiContext.addConfigImageListener — reflects unburned Tune edits. Prefer over BinaryProtocol.getControllerConfiguration(). */
     private ConfigurationImage liveConfigImage;
     private PinoutDrawing.ColorMode colorMode = PinoutDrawing.ColorMode.TYPE;
@@ -171,6 +188,18 @@ public class PinoutPane {
         JPanel left = new JPanel(new WrapLayout(FlowLayout.LEFT, JoinedButtons.ROW_GAP + 4, 0));
         left.setOpaque(false);
         left.add(statusLabel);
+        ButtonGroup viewGroup = new ButtonGroup();
+        viewGroup.add(pinsViewButton);
+        viewGroup.add(functionsViewButton);
+        pinsViewButton.setSelected(true);
+        pinsViewButton.setToolTipText("The connectors and their pins");
+        functionsViewButton.setToolTipText("Every pin setting of the tune with its pin, in one list");
+        pinsViewButton.addActionListener(e -> showFunctions(false));
+        functionsViewButton.addActionListener(e -> showFunctions(true));
+        viewSwitchHolder.setOpaque(false);
+        viewSwitchHolder.add(new SegmentedControl(pinsViewButton, functionsViewButton));
+        viewSwitchHolder.setVisible(false);
+        left.add(viewSwitchHolder);
         connectorSwitchHolder.setOpaque(false);
         left.add(connectorSwitchHolder);
         search.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT, "Find a pin, function or tune use");
@@ -244,6 +273,7 @@ public class PinoutPane {
      */
     void applySearch() {
         String query = search.getText();
+        functionsPage.setQuery(query);
         boolean searching = !query.trim().isEmpty();
         int firstWithMatches = -1;
         int[] matches = new int[activeConnectors.size()];
@@ -267,6 +297,12 @@ public class PinoutPane {
 
     /** Enter in the search: selects the first matching pin of the connector shown. */
     void selectFirstMatch() {
+        if (showingFunctions) {
+            if (functionsPage.table.getRowCount() > 0) {
+                functionsPage.table.setRowSelectionInterval(0, 0);
+            }
+            return;
+        }
         int shown = selectedConnector();
         if (shown < 0) return;
         PinoutConnectorPage page = activeConnectors.get(shown);
@@ -291,6 +327,8 @@ public class PinoutPane {
             c = note;
             connectorSwitchHolder.removeAll();
             connectorSwitchHolder.revalidate();
+            views = null;
+            viewSwitchHolder.setVisible(false);
         }
         centerPanel = c;
         content.add(c, BorderLayout.CENTER);
@@ -411,14 +449,43 @@ public class PinoutPane {
             connectorButtons.add(button);
         }
         connectorPages = pages;
-        setCenterPanel(pages);
+        functionsPage.setBoard(activeConnectors);
+        IniFileModel ini = uiContext.iniFileState.getIniFileModel();
+        functionsPage.setTune(ini, currentConfigImage());
+        JPanel viewPanel = new JPanel(viewCards);
+        viewPanel.setOpaque(false);
+        viewPanel.add(pages, "pins");
+        viewPanel.add(functionsPage, "functions");
+        setCenterPanel(viewPanel);
+        views = viewPanel;
+        viewSwitchHolder.setVisible(true);
         connectorSwitchHolder.removeAll();
         if (connectors.size() > 1) {
             connectorSwitchHolder.add(new SegmentedControl(connectorButtons.toArray(new JToggleButton[0])));
         }
         connectorSwitchHolder.revalidate();
         selectConnector(0);
+        showFunctions(showingFunctions);
         applySearch();
+    }
+
+    /** Shows the Functions view, or the connector pages with their switch. */
+    void showFunctions(boolean functions) {
+        showingFunctions = functions;
+        (functions ? functionsViewButton : pinsViewButton).setSelected(true);
+        connectorSwitchHolder.setVisible(!functions);
+        search.putClientProperty(FlatClientProperties.PLACEHOLDER_TEXT,
+                functions ? "Find a setting, pin or function" : "Find a pin, function or tune use");
+        search.setToolTipText(functions ? "Narrows the list · Enter selects the first match"
+                : "Searches every connector · Enter selects the first match");
+        if (views != null) {
+            viewCards.show(views, functions ? "functions" : "pins");
+        }
+        search.repaint();
+    }
+
+    boolean isShowingFunctions() {
+        return showingFunctions;
     }
 
     /** Shows a connector's page and marks it in the switch. */
@@ -443,6 +510,10 @@ public class PinoutPane {
         PinoutConnectorPage page = new PinoutConnectorPage(cd.title, cd.image, cd.pins, colorMode,
                 pin -> navigateToTune == null || pin.tsName.isEmpty() ? null : findPinAssignment(pin.tsName),
                 assignment -> navigateToTune.accept(assignment[1], assignment[0]));
+        if (tuneEditor != null) {
+            page.setAssigner(pin -> openAssign(page, pin));
+            page.setSwapper(pin -> openSwap(page, pin));
+        }
         JTable table = page.table;
         // Double-click a row → jump to the tune field currently driving that pin, if any.
         table.addMouseListener(new MouseAdapter() {
@@ -534,12 +605,139 @@ public class PinoutPane {
         for (PinoutConnectorPage page : activeConnectors) {
             page.setTuneUse(tuneUseMap);
         }
+        functionsPage.setTune(ini, ci);
         // tune use is searchable
         applySearch();
     }
 
     public void setNavigateToTune(BiConsumer<String, String> navigateToTune) {
         this.navigateToTune = navigateToTune;
+        functionsPage.setOpenInTuning(navigateToTune);
+    }
+
+    /** Applies an edit to the tune being edited, as Tuning does; false when there is no tune to edit. */
+    public interface TuneEditor {
+        boolean apply(Consumer<ConfigurationImage> edit);
+    }
+
+    /** Lets Pinout assign pins: the pin card's Assign / Change and a click on a Free Tune use. */
+    public void setTuneEditor(TuneEditor tuneEditor) {
+        this.tuneEditor = tuneEditor;
+        for (PinoutConnectorPage page : activeConnectors) {
+            page.setAssigner(tuneEditor == null ? null : pin -> openAssign(page, pin));
+            page.setSwapper(tuneEditor == null ? null : pin -> openSwap(page, pin));
+        }
+        functionsPage.setPinSetter(tuneEditor == null ? null : (fieldKey, tsName) -> {
+            IniFileModel ini = uiContext.iniFileState.getIniFileModel();
+            if (ini != null) {
+                applyPinEdit(image -> PinAssignments.setPin(ini, image, fieldKey, tsName));
+            }
+        });
+    }
+
+    /** Shows the swap picker; tests replace the modal dialog. */
+    Consumer<PinSwapPanel> swapDialogOpener = panel -> PinSwapPanel.showDialog(content, panel);
+
+    /**
+     * Hands the tune's Lua script to the callback on the EDT, for the pickers' readPin note; never when it cannot
+     * be read. Tests supply a script.
+     */
+    Consumer<Consumer<String>> luaScriptSource = this::readLuaScript;
+
+    private void readLuaScript(Consumer<String> onScript) {
+        IniFileModel ini = uiContext.iniFileState.getIniFileModel();
+        StringIniField field = ini == null ? null : ini.findIniField("luaScript")
+                .filter(StringIniField.class::isInstance).map(StringIniField.class::cast).orElse(null);
+        if (field == null) {
+            return;
+        }
+        if (field.getPageIndex() == 0) {
+            // old firmware: the script is in the tune image, also offline
+            ConfigurationImage ci = currentConfigImage();
+            if (ci != null) {
+                onScript.accept(LuaScriptPanel.scriptFrom(ci, field));
+            }
+            return;
+        }
+        // its own page: read from the ECU on the communication thread, then add the note to the open picker
+        BinaryProtocol bp = uiContext.getBinaryProtocol();
+        if (bp == null) {
+            return;
+        }
+        uiContext.getLinkManager().submit(() -> {
+            try {
+                String script = LuaScriptPanel.readScript(bp, field);
+                if (script != null) {
+                    SwingUtilities.invokeLater(() -> onScript.accept(script));
+                }
+            } catch (RuntimeException e) {
+                log.warn("Lua script not read for the pin picker: " + e);
+            }
+        });
+    }
+
+    /** Opens the picker of the pin to swap {@code pin} with: the board's other pins the tune can set. */
+    void openSwap(PinoutConnectorPage page, PinoutPin pin) {
+        IniFileModel ini = uiContext.iniFileState.getIniFileModel();
+        ConfigurationImage ci = currentConfigImage();
+        if (tuneEditor == null || ini == null || ci == null || pin.tsName.isEmpty()) {
+            return;
+        }
+        List<PinSwapPanel.Target> targets = new ArrayList<>();
+        for (PinoutConnectorPage other : activeConnectors) {
+            for (PinoutPin candidate : other.pins) {
+                if (candidate.tsName.isEmpty() || candidate.tsName.equals(pin.tsName)) {
+                    continue;
+                }
+                String problem = PinAssignments.swapProblem(ini, ci, pin.tsName, candidate.tsName);
+                // two free pins have nothing to swap: leave them out rather than grey a long list
+                if (PinAssignments.BOTH_FREE.equals(problem)) {
+                    continue;
+                }
+                targets.add(new PinSwapPanel.Target(candidate, other.title,
+                        PinAssignments.userLabels(ini, ci, candidate.tsName), problem,
+                        problem != null ? Collections.emptyList()
+                                : PinAssignments.swapRestartLabels(ini, ci, pin.tsName, candidate.tsName)));
+            }
+        }
+        PinSwapPanel panel = new PinSwapPanel(pin, page.title, PinAssignments.userLabels(ini, ci, pin.tsName), targets);
+        panel.setOnSwap(target -> applyPinEdit(
+                image -> PinAssignments.swap(ini, image, pin.tsName, target.pin.tsName)));
+        luaScriptSource.accept(panel::setLuaScript);
+        swapDialogOpener.accept(panel);
+    }
+
+    /** Opens the picker of the setting that uses {@code pin}. */
+    void openAssign(PinoutConnectorPage page, PinoutPin pin) {
+        IniFileModel ini = uiContext.iniFileState.getIniFileModel();
+        ConfigurationImage ci = currentConfigImage();
+        if (tuneEditor == null || ini == null || ci == null || pin.tsName.isEmpty()) {
+            return;
+        }
+        List<PinAssignments.Candidate> candidates = PinAssignments.candidates(ini, ci, pin.tsName);
+        PinAssignPanel panel = new PinAssignPanel(pin, page.title, candidates, this::describePinChoice);
+        panel.setOnAssign(candidate -> applyPinEdit(
+                image -> PinAssignments.assign(ini, image, candidate.fieldKey, pin.tsName)));
+        panel.setOnUnassign(() -> applyPinEdit(image -> PinAssignments.unassign(ini, image, pin.tsName)));
+        panel.setOnOpenInTuning(target -> {
+            if (navigateToTune != null) {
+                navigateToTune.accept(target[1], target[0]);
+            }
+        });
+        luaScriptSource.accept(panel::setLuaScript);
+        assignDialogOpener.accept(panel);
+    }
+
+    private void applyPinEdit(Consumer<ConfigurationImage> edit) {
+        if (tuneEditor == null || !tuneEditor.apply(edit)) {
+            log.info("Pin assignment not applied: no tune to edit");
+        }
+    }
+
+    /** A pin choice as this board names it, e.g. "C12"; the choice itself when the pinout does not have it. */
+    private String describePinChoice(String tsName) {
+        PinoutLookup.Match match = findPin(tsName);
+        return match == null ? tsName : match.pin.name;
     }
 
     /**
@@ -551,6 +749,8 @@ public class PinoutPane {
         PinoutLookup.Match match = findPin(enumValue);
         if (match == null) return;
         PinoutConnectorPage page = activeConnectors.get(match.connector);
+        // the pin is shown on its connector, not in the Functions list
+        showFunctions(false);
         // the pin must be listed: drop a search, chip or filter that hides it
         search.setText("");
         page.showAll();
@@ -583,7 +783,7 @@ public class PinoutPane {
             IniField field = entry.getValue();
             if (!(field instanceof EnumIniField)) continue;
             String key = entry.getKey();
-            if (!PinoutLookup.isPinField(key)) continue;
+            if (!PinoutLookup.isPinSetting(key, field)) continue;
 
             String value;
             try {
@@ -610,9 +810,7 @@ public class PinoutPane {
 
     /**
      * Builds a map from TunerStudio pin name (ts_name) to the human-readable label(s) of
-     * any tune field currently assigned to that pin.
-     * Fields are identified by name ending in "pin" or "pins" (case-insensitive), matching
-     * the convention used throughout rusEFI for pin-selector enum fields.
+     * any tune field currently assigned to that pin ({@link PinoutLookup#isPinSetting}).
      */
     private Map<String, String> buildTuneUseMap() {
         IniFileModel ini = uiContext.iniFileState.getIniFileModel();
@@ -631,8 +829,8 @@ public class PinoutPane {
 
     /**
      * Builds a reverse map: expanded ts_name → human-readable label(s) of the tune field(s)
-     * currently assigned to that pin. Fields are matched by name pattern .*pins?\d*
-     * (rusEFI convention: mainRelayPin, injectionPins1, ignitionPins12, fuelPumpPin, etc.).
+     * currently assigned to that pin: pin selectors as {@link PinoutLookup#isPinSetting} defines them, from
+     * mainRelayPin and injectionPins1 to analog inputs such as map_sensor_hwChannel.
      */
     private static Map<String, String> buildTuneUseMap(IniFileModel ini, ConfigurationImage ci) {
         Map<String, DialogModel.Field> fieldsInOrder = ini.getFieldsInUiOrder();
@@ -642,7 +840,7 @@ public class PinoutPane {
             IniField field = entry.getValue();
             if (!(field instanceof EnumIniField)) continue;
             String key = entry.getKey();
-            if (!PinoutLookup.isPinField(key)) continue;
+            if (!PinoutLookup.isPinSetting(key, field)) continue;
 
             String value;
             try {

@@ -20,7 +20,6 @@ import com.rusefi.core.OutputChannelSnapshot;
 import com.rusefi.core.RusEfiSignature;
 import com.rusefi.core.SensorCentral;
 import com.rusefi.core.SignatureHelper;
-import com.rusefi.core.io.BoardCompatibility;
 import com.rusefi.core.io.BundleInfo;
 import com.rusefi.core.io.BundleUtil;
 import com.rusefi.core.io.UnsupportedEcuInfo;
@@ -42,6 +41,7 @@ import java.util.BitSet;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
 import static com.devexperts.logging.Logging.getLogging;
@@ -65,15 +65,21 @@ public class BinaryProtocol {
     private static final ThreadFactory THREAD_FACTORY = new NamedThreadFactory("ECU text pull", true);
     // Intended for high-latency TCP links to firmware built with CUSTOM_TS_BUFFER_SIZE.
     private static final Integer BLOCKING_FACTOR_OVERRIDE = Integer.getInteger("blockingFactorOverride");
+    private static final AtomicLong NEXT_CONNECTION_GENERATION = new AtomicLong();
+
+    static long nextConnectionGeneration() {
+        return NEXT_CONNECTION_GENERATION.incrementAndGet();
+    }
 
     private final LinkManager linkManager;
+    private final long connectionGeneration = nextConnectionGeneration();
     private final IoStream stream;
     // Serialize response publication with disconnect cleanup. Never hold this during device I/O:
     // close must be able to clear the UI while a command is waiting for a response.
     private final Object publicationLock = new Object();
     private final Integer blockingFactorOverride;
     private final LongSupplier currentTimeMillis;
-    private boolean isBurnPending;
+    private boolean mainPageBurnPending;
     private long lastOutputFallbackGeneration = Long.MIN_VALUE;
     private volatile boolean lastOutputPollWasFull = true;
     private long nextTextPullNanos;
@@ -168,14 +174,14 @@ public class BinaryProtocol {
         // stale sensor data so a subsequent ECU doesn't inherit values from this one.
         // This is the only mechanism that fires NOT_CONNECTED on the splash screen — the
         // ConnectionWatchdog exists only inside ConsoleUI and is not created during splash.
-        // Skip the global status change for short-lived scanner probes (notifyGlobalStatusOnClose=false)
-        // so they don't disrupt the main console connection.
+        // Scanner probes (notifyGlobalStatusOnClose=false) own neither the global connection
+        // status nor its sensor readings. Closing one must leave the active console data intact.
         stream.addCloseListener(() -> {
             synchronized (publicationLock) {
                 if (linkManager.getNotifyGlobalStatusOnClose()) {
                     ConnectionStatusLogic.INSTANCE.setValue(ConnectionStatusValue.NOT_CONNECTED);
+                    SensorCentral.getInstance().reset();
                 }
-                SensorCentral.getInstance().reset();
             }
         });
     }
@@ -285,15 +291,30 @@ public class BinaryProtocol {
         }
 
         try {
-            iniFile = Objects.requireNonNull(iniFileProvider.provide(signature));
+            String port = linkManager.getLastTriedPort();
+            linkManager.onIniResolutionStarted(port);
+            iniFile = Objects.requireNonNull(
+                iniFileProvider.provide(signature, port, connectionGeneration,
+                    () -> !isClosed()
+                        && Objects.equals(port, linkManager.getLastTriedPort())));
+            linkManager.clearMissingIniFailure();
             // SensorLogger is in the UI module, we can't easily access it from the IO module if it's not on the classpath
             // However, BinaryProtocol is often used in the context where UI is also present.
             // Let's check if we can use reflection or if there is a better way.
             // For now, let's try to fix the import or use the full name if it's available.
         } catch (IniNotFoundException e) {
-            log.info("INI not found for signature: " + signature);
-            close();
-            return "Failed to located .ini";
+            // #10349: the usual paths (bundle, cache, download) had no match. Pull the
+            // .ini straight from the ECU's embedded filesystem image over the live link.
+            log.info("INI not found for signature: " + signature + ", pulling it from the ECU");
+            try {
+                iniFile = Objects.requireNonNull(downloadIniFromEcu(signature));
+                linkManager.clearMissingIniFailure();
+            } catch (Throwable ecuPull) {
+                log.info("Could not pull .ini from the ECU: " + ecuPull);
+                linkManager.recordMissingIniFailure(signature);
+                close();
+                return "Failed to located .ini";
+            }
         }
         if (isSinglePageController()) {
             log.info("*** COMPATIBILITY MODE: older single-page firmware");
@@ -321,6 +342,36 @@ public class BinaryProtocol {
         }
         log.info("connectAndReadConfiguration: completed successfully");
         return null;
+    }
+
+    /**
+     * #10349: pull the .ini from the ECU's embedded filesystem image over the live
+     * link, cache it under the ECU signature, and resolve it through the normal
+     * provider (which validates the signature). Runs on the connection thread.
+     */
+    @NotNull
+    private IniFileModel downloadIniFromEcu(String signature) throws IOException, IniNotFoundException {
+        final com.rusefi.ui.StatusConsumer status = iniFileProvider.getStatusConsumer();
+        status.logLine("No local .ini for " + signature + "; downloading it from the ECU over CAN...");
+        final int[] lastShownPct = {-1};
+        byte[] iniBytes = CanIniDownloader.downloadIni(this, (bytesRead, totalBytes) -> {
+            int pct = totalBytes > 0 ? (int) (bytesRead * 100L / totalBytes) : 0;
+            // throttle to whole-percent changes so the UI isn't flooded (~38 chunks of 4 KB)
+            if (pct != lastShownPct[0]) {
+                lastShownPct[0] = pct;
+                status.logLine(String.format("Downloading .ini from ECU: %d%% (%d / %d bytes)",
+                        pct, bytesRead, totalBytes));
+            }
+        });
+        status.logLine("Extracting .ini from the ECU image...");
+        java.io.File tmp = java.io.File.createTempFile("rusefi_ecu_", ".ini");
+        tmp.deleteOnExit();
+        java.nio.file.Files.write(tmp.toPath(), iniBytes);
+        log.info("Pulled " + iniBytes.length + " .ini bytes from the ECU, caching for " + signature);
+        status.logLine("Got .ini from the ECU (" + iniBytes.length + " bytes), caching for " + signature);
+        // so subsequent connects resolve it without any download or prompt
+        SignatureHelper.importIntoCache(signature, tmp);
+        return iniFileProvider.provide(signature);
     }
 
     private void startPullThread(final DataListener textListener) {
@@ -380,10 +431,8 @@ public class BinaryProtocol {
 
     /**
      * Patches configuration inside ECU RAM by writing only regions with different content.
-     * Does not burn to flash. The local configuration image is advanced to the uploaded
-     * snapshot so that a subsequent upload of the same image finds no differences - without
-     * this, the diff is recomputed against the stale image forever (the self-burn loop seen
-     * in the m74_9 2026-08-24 logs).
+     * Does not burn to flash. Acknowledged writes update the local view of ECU RAM;
+     * the separately cached loaded image remains unchanged.
      */
     public void uploadChangesWithoutBurn(ConfigurationImage newVersion) {
         ConfigurationImage current = getControllerConfiguration();
@@ -411,9 +460,6 @@ public class BinaryProtocol {
 
             offset = range.second;
         }
-        // The RAM image on the ECU now matches newVersion; keep the local cache in sync
-        // (writeData throws on failure, so we only get here when every chunk landed).
-        setConfigurationImage(newVersion);
     }
 
     /**
@@ -500,7 +546,7 @@ public class BinaryProtocol {
     public ConfigurationImageWithMeta readFullImageFromController(final ConfigurationImageMeta meta) {
         log.info("Reading from controller " + meta.getEcuSignature());
 
-        final ConfigurationImageWithMeta imageWithMeta = new ConfigurationImageWithMeta(meta);
+        final ConfigurationImageWithMeta imageWithMeta = new ConfigurationImageWithMeta(meta, getWireByteOrder());
         final ConfigurationImage image = imageWithMeta.getConfigurationImage();
 
         int offset = 0;
@@ -622,25 +668,34 @@ public class BinaryProtocol {
     }
 
     public byte @NotNull [] smartPacketPrefix(int page, int offset, int requestSize) {
-        return smartPacketPrefix2(page, offset, requestSize, isSinglePageController());
+        return smartPacketPrefix2(page, offset, requestSize, isSinglePageController(), getWireByteOrder());
     }
 
-    static byte @NotNull [] smartPacketPrefix2(int offset, int requestSize, boolean isSinglePageController) {
-        return smartPacketPrefix2(0, offset, requestSize, isSinglePageController);
-    }
-
-    static byte @NotNull [] smartPacketPrefix2(int page, int offset, int requestSize, boolean isSinglePageController) {
+    static byte @NotNull [] smartPacketPrefix2(int page, int offset, int requestSize, boolean isSinglePageController, ByteOrder order) {
         byte[] packet;
         if (isSinglePageController) {
             // older controller, no page index in read command
             // PS: technically we can/shall actually use command syntax as specified by the .ini
             packet = new byte[4];
-            ByteRange.packOffsetAndSize(offset, requestSize, packet);
+            ByteRange.packOffsetAndSize(offset, requestSize, packet, order);
         } else {
             packet = new byte[6];
-            ByteRange.packPageOffsetAndSize(page, offset, requestSize, packet);
+            ByteRange.packPageOffsetAndSize(page, offset, requestSize, packet, order);
         }
         return packet;
+    }
+
+    /**
+     * Byte order for TS command arguments and page/output data, from the connected .ini's
+     * {@code endianness} declaration.  Little-endian (rusEFI) before the ini is loaded.
+     */
+    public @NotNull ByteOrder getWireByteOrder() {
+        if (iniFile == null || iniFile.getMetaInfo() == null) {
+            return ByteOrder.LITTLE_ENDIAN;
+        }
+        ByteOrder order = iniFile.getMetaInfo().getByteOrder();
+        // mocked meta info in tests can return null for the default method
+        return order == null ? ByteOrder.LITTLE_ENDIAN : order;
     }
 
     public boolean isSinglePageController() {
@@ -821,8 +876,6 @@ public class BinaryProtocol {
     }
 
     private void writeData(byte[] content, int contentOffset, int ecuOffset, int size, int page) {
-        isBurnPending = true;
-
         byte[] packet = WriteCommand.getWritePacket(this, content, contentOffset, ecuOffset, size, page);
 
         long start = System.currentTimeMillis();
@@ -839,17 +892,24 @@ public class BinaryProtocol {
                 }
                 continue;
             }
+            if (page == 0) {
+                // Only an acknowledged main-page write advances our RAM comparison image.
+                // The separately cached loaded baseline remains unchanged.
+                state.recordPage0Write(content, contentOffset, ecuOffset, size);
+                mainPageBurnPending = true;
+            }
             return;
         }
-        // The chunk never landed in the ECU's page buffer. Proceeding to burn would persist
-        // stale data and silently drop the user's changes (observed: tune load "succeeds" but
-        // the VE table keeps old values after a power cycle). Fail loudly instead.
-        throw new IllegalStateException("Unable to write chunk offset=" + ecuOffset + " size=" + size
-            + " page=" + page + " after " + Timeouts.BINARY_IO_TIMEOUT + " ms of retries");
+        stream.close();
+        throw new IllegalStateException("Configuration write failed at page " + page
+            + ", ECU offset " + ecuOffset + ", size " + size);
     }
 
     public void burn() {
-        if (!isBurnPending)
+        if (stream.isClosed()) {
+            throw new IllegalStateException("ECU connection is closed; cannot burn configuration");
+        }
+        if (!mainPageBurnPending)
             return;
         log.info("Need to burn");
 
@@ -857,7 +917,7 @@ public class BinaryProtocol {
         while (!stream.isClosed() && (System.currentTimeMillis() - start < Timeouts.BINARY_IO_TIMEOUT)) {
             if (BurnCommand.execute(this)) {
                 log.info("BURN OK");
-                isBurnPending = false;
+                mainPageBurnPending = false;
                 return;
             }
             log.warn("BURN HAS FAILED?! Will retry");
@@ -866,12 +926,13 @@ public class BinaryProtocol {
         // can trigger a reconnection rather than leaving the executor permanently blocked.
         log.error("Burn timed out or stream closed, giving up");
         stream.close();
+        throw new IllegalStateException("ECU burn failed");
     }
 
     public boolean burnPage(int pageIdentifier) {
         boolean result = BurnCommand.execute(this, pageIdentifier);
-        if (result) {
-            isBurnPending = false;
+        if (result && pageIdentifier == 0) {
+            mainPageBurnPending = false;
         }
         return result;
     }
@@ -997,7 +1058,7 @@ public class BinaryProtocol {
 
                 byte[] response = executeCommand(
                     Integration.TS_OUTPUT_COMMAND,
-                    GetOutputsCommand.createRequest(reassemblyIdx, chunkSize),
+                    GetOutputsCommand.createRequest(reassemblyIdx, chunkSize, getWireByteOrder()),
                     "output channels"
                 );
 

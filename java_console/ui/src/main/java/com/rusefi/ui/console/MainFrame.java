@@ -16,6 +16,8 @@ import com.rusefi.core.SensorSubscription;
 import com.rusefi.core.OsUtil;
 import com.rusefi.core.io.BoardCompatibility;
 import com.rusefi.core.io.ConnectedEcuTarget;
+import com.rusefi.core.io.BundleUtil;
+import com.rusefi.core.io.FirmwareBranch;
 import com.rusefi.core.net.ConnectionAndMeta;
 import com.rusefi.core.net.PropertiesHolder;
 import com.rusefi.core.ui.AutoupdateUtil;
@@ -29,17 +31,24 @@ import com.rusefi.core.preferences.storage.Node;
 import com.rusefi.core.ui.FrameHelper;
 import com.rusefi.sensor_logs.LoggingProfiles;
 import com.rusefi.ui.basic.LoadTuneHelper;
+import com.rusefi.ui.basic.ApplicationUpdatePrompt;
+import com.rusefi.ui.basic.SoftwareUpdateCoordinator;
+import com.rusefi.ui.logview.LogViewerHost;
 import com.rusefi.ui.util.URLLabel;
 import com.rusefi.util.ExitUtil;
 import javax.swing.Action;
 import org.jetbrains.annotations.NotNull;
 
 import javax.swing.*;
+import javax.swing.text.SimpleAttributeSet;
+import javax.swing.text.StyleConstants;
+import javax.swing.text.StyledDocument;
 import java.awt.*;
 import java.awt.event.ActionListener;
 import java.awt.event.KeyEvent;
 import java.io.File;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.time.LocalDateTime;
@@ -80,7 +89,11 @@ public class MainFrame {
         private static final int CARD_MARGIN = 56;
         private static final int CARD_PADDING = 32;
         private static final int CARD_MESSAGE_GAP = 24;
-        private final JTextArea message = new JTextArea();
+        /**
+         * Centred, wrapping message: the action buttons below are centred, so a left-aligned
+         * message would start at the window edge while the buttons sit in the middle.
+         */
+        private final JTextPane message = new JTextPane();
         private final JButton[] buttons;
         private final JPanel actionPanel;
         private final JPanel content;
@@ -95,9 +108,6 @@ public class MainFrame {
             message.setEditable(false);
             message.setOpaque(false);
             message.setFont(message.getFont().deriveFont(Font.BOLD, 32f));
-            message.setLineWrap(true);
-            message.setWrapStyleWord(true);
-            message.setColumns(50);
             setMessage(text, color);
 
             buttons = new JButton[actions.length];
@@ -156,7 +166,8 @@ public class MainFrame {
                 int cardWidth = Math.min(CARD_MAX_WIDTH, Math.max(0, getWidth() - 2 * margin));
                 // Reserve scrollbar width when measuring wrapped text, even if no scrollbar is needed.
                 int textWidth = Math.max(1, cardWidth - 2 * CARD_PADDING - 18);
-                message.setSize(textWidth, 0);
+                // A text component measures its wrapped height only when given a non-zero height.
+                message.setSize(textWidth, Short.MAX_VALUE);
                 int messageHeight = message.getPreferredSize().height;
                 int naturalHeight = 2 * CARD_PADDING + CARD_MESSAGE_GAP
                     + actionPanel.getPreferredSize().height + messageHeight;
@@ -206,6 +217,10 @@ public class MainFrame {
 
         void setMessage(String text, Color color) {
             message.setText(text);
+            StyledDocument document = message.getStyledDocument();
+            SimpleAttributeSet centered = new SimpleAttributeSet();
+            StyleConstants.setAlignment(centered, StyleConstants.ALIGN_CENTER);
+            document.setParagraphAttributes(0, document.getLength(), centered, false);
             message.setForeground(color);
             message.getAccessibleContext().setAccessibleName(text);
         }
@@ -259,6 +274,8 @@ public class MainFrame {
     private JMenuItem loadTuneItem;
     private JMenuItem saveTuneItem;
     private JMenuItem saveTuneAsItem;
+    private JMenuItem createRestorePointItem;
+    private JMenuItem restorePointsItem;
     private JMenuItem openLogItem;
     /**
      * user experience overview at Autoupdate.java
@@ -271,9 +288,11 @@ public class MainFrame {
     private ShortcutsDialog shortcutsDialog;
     private TitleBarPanel titleBarPanel;
     private Runnable updateEcuAction;
-    private Runnable exitRequestHandler;
+    private Consumer<Runnable> exitRequestHandler;
+    private LogViewerHost logViewerHost;
     private boolean firmwareUpdateInProgress;
     private boolean updateSoftwareAvailable;
+    private boolean softwareRestartRequired;
     private boolean updateEcuAvailable;
     private boolean firmwareUpdateCheckInProgress;
     private int firmwareUpdateCheckGeneration;
@@ -286,11 +305,13 @@ public class MainFrame {
      *  rewrote the RTC date each time. */
     private boolean ecuDateSyncedThisProcess;
     private final UnsupportedEcuCardHost unsupportedEcuHost;
+    private final SoftwareUpdateCoordinator softwareUpdateCoordinator;
     private FrameOverlay firmwareUpdateCheckOverlay;
     private FrameOverlay connectionFailureOverlay;
     private FrameOverlay unsavedTuneChangesOverlay;
     private boolean installerAnnouncementShown;
     private final JPanel installerBannerHost = new JPanel(new BorderLayout());
+    private final JPanel softwareUpdateBannerHost = new JPanel(new BorderLayout());
     private FrameOverlay activeOverlay;
     private FrameOverlay configErrorOverlay;
     private final ConfigErrorOverlayController configErrorController = new ConfigErrorOverlayController(
@@ -310,7 +331,7 @@ public class MainFrame {
     private Component previousFocusOwner;
 
     public MainFrame(ConsoleUI consoleUI, TabbedPanel tabbedPane) {
-        this(consoleUI, tabbedPane, null, null);
+        this(consoleUI, tabbedPane, null, null, idleUpdateCoordinator());
     }
 
     /**
@@ -318,14 +339,16 @@ public class MainFrame {
      *                   (handed off from {@link StartupFrame}) instead of creating a new window (#9715).
      */
     public MainFrame(ConsoleUI consoleUI, TabbedPanel tabbedPane, JFrame reuseFrame) {
-        this(consoleUI, tabbedPane, reuseFrame, null);
+        this(consoleUI, tabbedPane, reuseFrame, null, idleUpdateCoordinator());
     }
 
     public MainFrame(ConsoleUI consoleUI, TabbedPanel tabbedPane, JFrame reuseFrame,
-                     UnsupportedEcuCardHost unsupportedEcuHost) {
+                     UnsupportedEcuCardHost unsupportedEcuHost,
+                     SoftwareUpdateCoordinator softwareUpdateCoordinator) {
         this.consoleUI = Objects.requireNonNull(consoleUI);
         this.tabbedPane = tabbedPane;
         this.unsupportedEcuHost = unsupportedEcuHost;
+        this.softwareUpdateCoordinator = softwareUpdateCoordinator;
         listener = ConnectionStatusLogic.Listener.VOID;
         // reuseFrame == null creates a new window; non-null reuses the splash frame in place (#9715).
         this.frame = new FrameHelper(reuseFrame, JFrame.DO_NOTHING_ON_CLOSE) {
@@ -350,7 +373,10 @@ public class MainFrame {
 
         installerBannerHost.setVisible(false);
         installerBannerHost.setOpaque(false);
+        softwareUpdateBannerHost.setVisible(false);
+        softwareUpdateBannerHost.setOpaque(false);
         createMenuBar();
+        softwareUpdateCoordinator.addListener(this::applySoftwareUpdateState);
         // Keep the error bit in selective output polling on every tab, including after splash hand-off.
         configErrorSubscription = SensorCentral.getInstance().addListener(
             () -> SwingUtilities.invokeLater(this::refreshConfigErrorOverlay),
@@ -364,6 +390,11 @@ public class MainFrame {
                 refreshFirmwareUpdateExclusion();
             });
         }
+    }
+
+    private static SoftwareUpdateCoordinator idleUpdateCoordinator() {
+        return new SoftwareUpdateCoordinator(
+            CompletableFuture.completedFuture(Autoupdate.UpdateOutcome.SKIPPED));
     }
 
     private void createMenuBar() {
@@ -387,6 +418,18 @@ public class MainFrame {
         saveTuneAsItem.setMnemonic(KeyEvent.VK_A);
         saveTuneAsItem.setEnabled(false);
         fileMenu.add(saveTuneAsItem);
+
+        fileMenu.addSeparator();
+
+        // [tag:restore_points]
+        createRestorePointItem = new JMenuItem(LoadTuneHelper.CREATE_RESTORE_POINT_TEXT);
+        createRestorePointItem.setMnemonic(KeyEvent.VK_C);
+        createRestorePointItem.setEnabled(false);
+        fileMenu.add(createRestorePointItem);
+        restorePointsItem = new JMenuItem(LoadTuneHelper.RESTORE_POINTS_TEXT);
+        restorePointsItem.setMnemonic(KeyEvent.VK_R);
+        restorePointsItem.setEnabled(false);
+        fileMenu.add(restorePointsItem);
 
         fileMenu.addSeparator();
 
@@ -548,11 +591,19 @@ public class MainFrame {
         toolsMenu.setVisible(toolsMenu.getItemCount() > 0);
     }
 
-    public void setExitRequestHandler(Runnable exitRequestHandler) {
+    public void setExitRequestHandler(Consumer<Runnable> exitRequestHandler) {
         this.exitRequestHandler = exitRequestHandler;
     }
 
+    public void setLogViewerHost(LogViewerHost logViewerHost) {
+        this.logViewerHost = logViewerHost;
+    }
+
     private void requestExit() {
+        requestExit(() -> frame.getFrame().dispose());
+    }
+
+    private void requestExit(Runnable exitAction) {
         if (firmwareUpdateInProgress) {
             int choice = JOptionPane.showConfirmDialog(
                 frame.getFrame(),
@@ -565,10 +616,13 @@ public class MainFrame {
                 return;
             }
         }
+        if (logViewerHost != null && !logViewerHost.confirmExit()) {
+            return;
+        }
         if (exitRequestHandler == null) {
-            frame.getFrame().dispose();
+            exitAction.run();
         } else {
-            exitRequestHandler.run();
+            exitRequestHandler.accept(exitAction);
         }
     }
 
@@ -577,8 +631,13 @@ public class MainFrame {
         if (ecuSig == null || srecName == null) {
             return FirmwareUpdateCheckResult.UNABLE_TO_CHECK;
         }
-        RusEfiSignature srecSig = SignatureHelper.parseSrec(srecName);
-        if (srecSig == null) {
+        String identityName = srecName.endsWith(".bin")
+            ? srecName.substring(0, srecName.length() - ".bin".length()) + ".srec" : srecName;
+        RusEfiSignature srecSig = SignatureHelper.parseSrec(identityName);
+        if (srecSig == null
+            || !FirmwareBranch.isSameBranch(ecuSig.getBranch(), srecSig.getBranch())
+            || (!srecSig.getIsLegacyFormat()
+                && !ecuSig.getBundleTarget().equalsIgnoreCase(srecSig.getBundleTarget()))) {
             return FirmwareUpdateCheckResult.UNABLE_TO_CHECK;
         }
         boolean needsUpdate;
@@ -607,10 +666,12 @@ public class MainFrame {
             log.info("checkFirmwareUpdate: could not parse ECU signature");
             return FirmwareUpdateCheckResult.UNABLE_TO_CHECK;
         }
-        String srecPath = FindFileHelper.findSrecFileForConnectedBoard(
-            consoleUI.uiContext.getLinkManager().getConnectedEcuTarget());
+        // ECU firmware follows the live ECU channel, not this console's software channel.
+        Autoupdate.FirmwareArtifacts artifacts = Autoupdate.downloadFirmwareForBranch(
+            ecuSig.asBundleInfo(), percent -> {}, log::info);
+        String srecPath = artifacts.getSrecPath().orElse(artifacts.getBinPath().orElse(null));
         if (srecPath == null) {
-            log.info("checkFirmwareUpdate: no srec file found");
+            log.info("checkFirmwareUpdate: no identifiable firmware artifact found");
             return FirmwareUpdateCheckResult.UNABLE_TO_CHECK;
         }
         String srecName = new File(srecPath).getName();
@@ -895,9 +956,13 @@ public class MainFrame {
         installerBannerHost.repaint();
     }
 
-    public JComponent wrapContentWithInstallerBanner(JComponent content) {
+    public JComponent wrapContentWithBanners(JComponent content) {
         JPanel wrapper = new JPanel(new BorderLayout());
-        wrapper.add(installerBannerHost, BorderLayout.NORTH);
+        JPanel banners = new JPanel();
+        banners.setLayout(new BoxLayout(banners, BoxLayout.Y_AXIS));
+        banners.add(softwareUpdateBannerHost);
+        banners.add(installerBannerHost);
+        wrapper.add(banners, BorderLayout.NORTH);
         wrapper.add(content, BorderLayout.CENTER);
         return wrapper;
     }
@@ -951,15 +1016,138 @@ public class MainFrame {
     }
 
     private void onUpdateSoftwareClicked() {
-        setUpdateSoftwareAvailable(false);
-        Thread updateThread = new Thread(() ->
-            Autoupdate.runManualUpdate(msg -> {
-                if (msg != null) {
-                    Autoupdate.relaunchConsole();
+        if (softwareRestartRequired) {
+            restartApplication();
+            return;
+        }
+        softwareUpdateCoordinator.install();
+    }
+
+    private void applySoftwareUpdateState(SoftwareUpdateCoordinator.State state) {
+        switch (state) {
+            case CHECKING:
+                updateSoftwareItem.setText("Checking for Software Updates…");
+                setUpdateSoftwareAvailable(false);
+                break;
+            case AVAILABLE:
+                softwareRestartRequired = false;
+                updateSoftwareItem.setText("Update Software");
+                setUpdateSoftwareAvailable(true);
+                hideSoftwareUpdateBanner();
+                SwingUtilities.invokeLater(() ->
+                    ApplicationUpdatePrompt.show(frame.getFrame(), softwareUpdateCoordinator));
+                break;
+            case AVAILABLE_DEFERRED:
+                softwareRestartRequired = false;
+                updateSoftwareItem.setText("Update Software");
+                setUpdateSoftwareAvailable(true);
+                showDeferredSoftwareUpdate();
+                break;
+            case INSTALLING:
+                softwareRestartRequired = false;
+                updateSoftwareItem.setText("Updating Software…");
+                setUpdateSoftwareAvailable(false);
+                showSoftwareUpdateBanner("Downloading application update…");
+                break;
+            case RESTART_REQUIRED:
+                showSoftwareRestartRequired();
+                // [tag:update_restart_prompt] asks once per session, unless the startup window already did
+                SwingUtilities.invokeLater(() ->
+                    ApplicationUpdatePrompt.showRestart(frame.getFrame(), softwareUpdateCoordinator,
+                        this::restartApplication));
+                break;
+            case FAILED:
+                softwareRestartRequired = false;
+                updateSoftwareItem.setText("Retry Software Update");
+                setUpdateSoftwareAvailable(true);
+                showSoftwareUpdateFailed();
+                break;
+            default:
+                softwareRestartRequired = false;
+                updateSoftwareItem.setText("Update Software");
+                hideSoftwareUpdateBanner();
+                // The check runs whatever the auto-update setting, so idle means nothing to offer.
+                setUpdateSoftwareAvailable(false);
+                break;
+        }
+    }
+
+    private void showDeferredSoftwareUpdate() {
+        JButton update = new JButton("Update now");
+        update.addActionListener(e -> softwareUpdateCoordinator.install());
+        showSoftwareUpdateBanner("Application update available.", update);
+    }
+
+    private void showSoftwareUpdateFailed() {
+        JButton later = new JButton("Later");
+        later.addActionListener(e -> softwareUpdateCoordinator.later());
+        JButton retry = new JButton("Retry");
+        retry.addActionListener(e -> softwareUpdateCoordinator.install());
+        showSoftwareUpdateBanner("Application update failed. You can retry.", later, retry);
+    }
+
+    private void showSoftwareUpdateBanner(String text, JButton... buttons) {
+        JPanel banner = new JPanel(new BorderLayout(12, 0));
+        banner.setBackground(FrameOverlay.themed("Console.InstallerBanner.background", new Color(255, 243, 205)));
+        banner.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createMatteBorder(0, 0, 1, 0,
+                FrameOverlay.themed("Console.InstallerBanner.borderColor", new Color(180, 140, 50))),
+            BorderFactory.createEmptyBorder(6, 12, 6, 6)
+        ));
+        JLabel message = new JLabel(text);
+        message.setFont(message.getFont().deriveFont(Font.BOLD));
+        banner.add(message, BorderLayout.CENTER);
+        if (buttons.length > 0) {
+            JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+            actions.setOpaque(false);
+            for (int i = 0; i < buttons.length; i++) {
+                if (i > 0) {
+                    actions.add(Box.createHorizontalStrut(5));
                 }
-            }), "manual-update");
-        updateThread.setDaemon(true);
-        updateThread.start();
+                JButton button = buttons[i];
+                actions.add(button);
+            }
+            banner.add(actions, BorderLayout.EAST);
+        }
+        softwareUpdateBannerHost.removeAll();
+        softwareUpdateBannerHost.add(banner, BorderLayout.CENTER);
+        softwareUpdateBannerHost.setVisible(true);
+        softwareUpdateBannerHost.revalidate();
+        softwareUpdateBannerHost.repaint();
+    }
+
+    private void hideSoftwareUpdateBanner() {
+        softwareUpdateBannerHost.setVisible(false);
+        softwareUpdateBannerHost.removeAll();
+        softwareUpdateBannerHost.revalidate();
+        softwareUpdateBannerHost.repaint();
+    }
+
+    private void showSoftwareRestartRequired() {
+        softwareRestartRequired = true;
+        setUpdateSoftwareAvailable(true);
+        applySoftwareRestartRequired(updateSoftwareItem);
+
+        JButton later = new JButton("Restart later");
+        later.addActionListener(e -> later.setVisible(false));
+        JButton restart = new JButton("Restart now");
+        restart.addActionListener(e -> restartApplication());
+        showSoftwareUpdateBanner("Application update ready. Restart to finish updating.", later, restart);
+    }
+
+    static void applySoftwareRestartRequired(JMenuItem updateItem) {
+        updateItem.setText("Restart Application");
+        updateItem.setEnabled(true);
+    }
+
+    private void restartApplication() {
+        requestExit(() -> {
+            if (Autoupdate.startUpdatedConsole()) {
+                frame.getFrame().dispose();
+            } else {
+                showMessageOverlay("The updated application could not be started. Please try restarting manually.");
+            }
+        });
     }
 
     private void windowOpenedHandler() {
@@ -971,18 +1159,6 @@ public class MainFrame {
         consoleUI.uiContext.addOfflineModeListener(o -> SwingUtilities.invokeLater(this::setTitle));
         consoleUI.uiContext.addTuneFileListener(() -> SwingUtilities.invokeLater(this::setTitle));
 
-        // Offer manual update whenever the launch-time silent update did not run - either because
-        // the user preference is off or because the bundle hard-disables auto-update (#9775).
-        if (!Autoupdate.isAutoUpdateEnabled()) {
-            Thread checkThread = new Thread(() -> {
-                boolean available = Autoupdate.isUpdateAvailable();
-                if (available) {
-                    SwingUtilities.invokeLater(() -> setUpdateSoftwareAvailable(true));
-                }
-            }, "update-availability-check");
-            checkThread.setDaemon(true);
-            checkThread.start();
-        }
         ConnectionStatusLogic.INSTANCE.addListener(isConnected -> {
             SwingUtilities.invokeLater(() -> {
                 ConnectionStatusValue status = ConnectionStatusLogic.INSTANCE.getValue();
@@ -1094,6 +1270,23 @@ public class MainFrame {
         refreshFirmwareUpdateExclusion();
     }
 
+    /**
+     * File › Create Restore Point… and Restore Points…; disabled like the tune actions while firmware is being
+     * updated. [tag:restore_points]
+     */
+    public void setRestorePointActions(Action createAction, Action listAction) {
+        createRestorePointItem.setAction(createAction);
+        createRestorePointItem.setText(LoadTuneHelper.CREATE_RESTORE_POINT_TEXT);
+        createRestorePointItem.setMnemonic(KeyEvent.VK_C);
+        restorePointsItem.setAction(listAction);
+        restorePointsItem.setText(LoadTuneHelper.RESTORE_POINTS_TEXT);
+        restorePointsItem.setMnemonic(KeyEvent.VK_R);
+        restorePointsItem.setToolTipText("Go back to a tune kept before a Burn, Load Tune or firmware update");
+        createAction.addPropertyChangeListener(e -> refreshActionsAfterActionStateChange(e.getPropertyName()));
+        listAction.addPropertyChangeListener(e -> refreshActionsAfterActionStateChange(e.getPropertyName()));
+        refreshFirmwareUpdateExclusion();
+    }
+
     static Icon loadMenuIcon(String name) {
         ImageIcon icon = TuningIcons.load(name);
         if (icon == null) {
@@ -1135,6 +1328,12 @@ public class MainFrame {
         loadTuneItem.setEnabled(applicationActionsAllowed && loadAction != null && loadAction.isEnabled());
         saveTuneItem.setEnabled(applicationActionsAllowed && saveAction != null && saveAction.isEnabled());
         saveTuneAsItem.setEnabled(applicationActionsAllowed && saveAsAction != null && saveAsAction.isEnabled());
+        Action restorePointAction = createRestorePointItem.getAction();
+        createRestorePointItem.setEnabled(applicationActionsAllowed && restorePointAction != null
+            && restorePointAction.isEnabled());
+        Action restorePointsAction = restorePointsItem.getAction();
+        restorePointsItem.setEnabled(applicationActionsAllowed && restorePointsAction != null
+            && restorePointsAction.isEnabled());
         updateSoftwareItem.setEnabled(applicationActionsAllowed && updateSoftwareAvailable);
         // DevicePane disables these tabs while flashing; a tab opened now would miss that
         toolsMenu.setEnabled(applicationActionsAllowed);
@@ -1156,10 +1355,13 @@ public class MainFrame {
     }
 
     private void setTitle() {
-        String consoleVersion = UiProperties.getDisplayName() + " " + Launcher.CONSOLE_VERSION;
+        String softwareVersion = Launcher.CONSOLE_VERSION + " · console "
+            + BundleUtil.readBundleFullNameNotNull().getBranchName();
+        String consoleVersion = UiProperties.getDisplayName() + " " + softwareVersion;
         String frameTitle;
         // the title bar shows the same state as short labels; the full text stays in its tooltip
         java.util.List<String> chips;
+        String connectedBranch = null;
         Object bootloaderMode = tabbedPane.tabbedPane.getClientProperty("bootloaderMode");
         if (Boolean.TRUE.equals(tabbedPane.tabbedPane.getClientProperty("isUpdating"))) {
             frameTitle = "UPDATING " + consoleVersion;
@@ -1171,6 +1373,10 @@ public class MainFrame {
         } else if (ConnectionStatusLogic.INSTANCE.isConnected()) {
             BinaryProtocol bp = consoleUI.uiContext.getBinaryProtocol();
             String signature = bp == null ? "not loaded" : bp.signature;
+            RusEfiSignature ecuSignature = SignatureHelper.parse(signature);
+            connectedBranch = ecuSignature == null || bp.isClosed()
+                || !isFirmwareUpdateConnectionReady(ConnectionStatusLogic.INSTANCE.getValue())
+                ? null : ecuSignature.getBranch();
             frameTitle = consoleVersion + "; firmware=" + Launcher.firmwareVersion.get() + "@" + consoleUI.getPort() + " " + signature;
             chips = java.util.Arrays.asList(TitleBarPanel.firmwareLabel(signature),
                 TitleBarPanel.connectionLabel(Launcher.firmwareVersion.get(), consoleUI.getPort()));
@@ -1194,7 +1400,8 @@ public class MainFrame {
         }
         frame.getFrame().setTitle(frameTitle);
         if (titleBarPanel != null) {
-            titleBarPanel.update(String.valueOf(Launcher.CONSOLE_VERSION), chips, frameTitle);
+            titleBarPanel.setConnectedBranch(connectedBranch);
+            titleBarPanel.update(softwareVersion, chips, frameTitle);
         }
     }
 

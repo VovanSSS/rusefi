@@ -8,6 +8,7 @@ import com.rusefi.core.FindFileHelper;
 import com.rusefi.core.io.BundleInfo;
 import com.rusefi.core.io.BundleUtil;
 import com.rusefi.core.io.ConnectedEcuTarget;
+import com.rusefi.core.SignatureHelper;
 import com.rusefi.io.LinkManager;
 import com.rusefi.core.ui.AutoupdateUtil;
 import com.rusefi.maintenance.jobs.*;
@@ -47,9 +48,14 @@ public class ProgramSelector {
     private final JPanel content = new JPanel(new BorderLayout());
     private final JLabel noHardware = new JLabel("Nothing detected");
     private final JPanel updateModeAndButton = new JPanel(new FlowLayout(FlowLayout.CENTER, 5, 5));
+    private final JPanel primaryActionRow = new ResponsiveActionRow();
     private final JSplitButton splitButton = new JSplitButton("Update ECU firmware", AutoupdateUtil.loadIcon("upload48.png"));
     private boolean recoveryDefault;
+    private String primaryActionBranch;
     private boolean directJobInProgress;
+    private boolean prominentCardStyle;
+    private boolean confirmedUpToDate;
+    private boolean confirmedNewerBuild;
     private final List<JComponent> additionalFirmwareControls = new ArrayList<>();
     private final ConnectivityContext connectivityContext;
     private final JComboBox<PortResult> comboPorts;
@@ -61,11 +67,19 @@ public class ProgramSelector {
     private LinkManager linkManager;
     private BiFunction<JComponent, PortResult, Boolean> firmwareUpdateInterceptor = (source, port) -> false;
     private BooleanSupplier externalBusy = () -> false;
+    private BooleanSupplier externalPrimaryActionBusy = () -> false;
     @Nullable
     private Predicate<String> confirmDfuRecoveryForTests;
     private long modalGeneration;
     @Nullable
     private Predicate<String> confirmNormalUpdateForTests;
+    private Consumer<JComponent> showNoIniUpdatePanel;
+    private Runnable closeNoIniUpdatePanel;
+    private Runnable missingIniStateChanged = () -> {};
+    @Nullable
+    private PortResult pendingNoIniTarget;
+    @Nullable
+    private String pendingNoIniSignature;
     // Rendering is only a hint: every invocation reads fresh capability inputs, including after modal confirmation.
     private Supplier<ProgrammingCapabilities> capabilityProvider;
 
@@ -93,7 +107,6 @@ public class ProgramSelector {
             return supportsDfu && !requiresBlt();
         }
     }
-
     public ProgramSelector(ConnectivityContext connectivityContext, JComboBox<PortResult> comboPorts,
                            Consumer<JComponent> showFullScreenPanel, Runnable closeFullScreenPanel) {
         this.connectivityContext = connectivityContext;
@@ -103,6 +116,8 @@ public class ProgramSelector {
         this.comboPorts = comboPorts;
         this.showFullScreenPanel = Objects.requireNonNull(showFullScreenPanel);
         this.closeFullScreenPanel = Objects.requireNonNull(closeFullScreenPanel);
+        showNoIniUpdatePanel = showFullScreenPanel;
+        closeNoIniUpdatePanel = closeFullScreenPanel;
         noHardware.setBorder(BorderFactory.createEmptyBorder(5, 8, 5, 8));
         noHardware.setFont(noHardware.getFont().deriveFont(noHardware.getFont().getSize2D() + 2));
         content.add(updateModeAndButton, BorderLayout.NORTH);
@@ -118,6 +133,7 @@ public class ProgramSelector {
         comboPorts.addItemListener(e -> {
             if (e.getStateChange() == ItemEvent.SELECTED) {
                 apply(connectivityContext.getCurrentHardware());
+                missingIniStateChanged.run();
             }
         });
         refreshMainButtonText();
@@ -154,14 +170,133 @@ public class ProgramSelector {
         return null;
     }
 
+    static UpdateMode mainButtonModeFor(@Nullable PortResult selectedPort, boolean liveConnection,
+                                        boolean canUseDfu, boolean matchingNoIniFailure) {
+        if (matchingNoIniFailure && selectedPort != null
+            && (selectedPort.type == SerialPortType.Ecu || selectedPort.type == SerialPortType.EcuWithOpenblt)) {
+            return OPENBLT_NO_INI;
+        }
+        return mainButtonModeFor(selectedPort, liveConnection, canUseDfu);
+    }
+
+    /** Keep no-INI consent inside the firmware tab so console navigation stays available. */
+    public void setNoIniUpdatePanelHost(Consumer<JComponent> showPanel, Runnable closePanel) {
+        showNoIniUpdatePanel = Objects.requireNonNull(showPanel);
+        closeNoIniUpdatePanel = Objects.requireNonNull(closePanel);
+    }
+
+    public void setMissingIniStateChangedListener(Runnable listener) {
+        missingIniStateChanged = Objects.requireNonNull(listener);
+    }
+
+    public void cancelNoIniUpdateConfirmation() {
+        cancelNoIniUpdate();
+    }
+
+    private void startMainButtonUpdate(JComponent parent, PortResult targetPort) {
+        if (isJobRunning() || externalPrimaryActionBusy.getAsBoolean()) {
+            return;
+        }
+        final ProgrammingCapabilities capabilities = capabilityProvider.get();
+        final UpdateMode mode = mainButtonModeFor(targetPort, isLiveConnection(), capabilities.canUseDfu(),
+            isMatchingNoIniFailure(targetPort));
+        if (mode == OPENBLT_NO_INI) {
+            showNoIniUpdateConfirmation(parent, targetPort);
+            return;
+        } else if (firmwareUpdateInterceptor.apply(parent, targetPort)) {
+            return;
+        }
+        executeJob(parent, mode, targetPort);
+    }
+
+    private void showNoIniUpdateConfirmation(JComponent parent, PortResult targetPort) {
+        final String signature = missingIniSignature(targetPort);
+        if (signature == null || isJobRunning() || externalPrimaryActionBusy.getAsBoolean()
+            || !isNoIniConfirmationTarget(targetPort, signature)) {
+            return;
+        }
+        pendingNoIniTarget = targetPort;
+        pendingNoIniSignature = signature;
+        String warning = "No matching INI is available for this ECU, so the console cannot back up or "
+            + "restore its settings. After the update, the ECU will use firmware defaults.\n\n"
+            + "Detected signature: " + signature + "\nSelected device: " + targetPort.port
+            + "\n\nKeep the engine stopped and maintain stable power throughout the update.";
+        showNoIniUpdatePanel.accept(FirmwareProgrammingPanel.noIniUpdateConfirmation(
+            warning, () -> confirmNoIniUpdate(targetPort, signature, parent), this::cancelNoIniUpdate));
+    }
+
+    private void confirmNoIniUpdate(PortResult targetPort, String signature, JComponent parent) {
+        if (pendingNoIniTarget == null || !sameConfirmedPort(pendingNoIniTarget, targetPort)
+            || !Objects.equals(pendingNoIniSignature, signature)
+            || isJobRunning() || externalPrimaryActionBusy.getAsBoolean()
+            || !isNoIniConfirmationTarget(targetPort, signature)) {
+            cancelNoIniUpdate();
+            return;
+        }
+        pendingNoIniTarget = null;
+        pendingNoIniSignature = null;
+        closeNoIniUpdatePanel.run();
+        runNoIniUpdateJob(resolveFlashPort(), parent, signature);
+    }
+
+    private void runNoIniUpdateJob(@Nullable PortResult targetPort, JComponent parent, String signature) {
+        if (targetPort == null || isJobRunning() || externalPrimaryActionBusy.getAsBoolean()
+            || !isNoIniConfirmationTarget(targetPort, signature)) {
+            return;
+        }
+        runJob(OpenBltManualJobFactory.createNoIniUpdate(
+            targetPort, parent, connectivityContext, linkManager, signature), parent);
+    }
+
+    private boolean isNoIniConfirmationTarget(PortResult targetPort, String signature) {
+        PortResult current = resolveFlashPort();
+        return sameConfirmedPort(targetPort, current)
+            && Objects.equals(signature, missingIniSignature(current))
+            && isMatchingNoIniFailure(current);
+    }
+
+    private void cancelNoIniUpdate() {
+        if (pendingNoIniTarget != null) {
+            pendingNoIniTarget = null;
+            pendingNoIniSignature = null;
+            closeNoIniUpdatePanel.run();
+        }
+    }
+
+    private void clearStaleNoIniUpdateConfirmation() {
+        if (pendingNoIniTarget != null && (pendingNoIniSignature == null || isJobRunning()
+            || externalPrimaryActionBusy.getAsBoolean()
+            || !isNoIniConfirmationTarget(pendingNoIniTarget, pendingNoIniSignature))) {
+            cancelNoIniUpdate();
+        }
+    }
+
     private void refreshMainButtonText() {
         refreshMainButtonText(isDfuRecoveryDefault(connectivityContext.getCurrentHardware()));
     }
 
     private void refreshMainButtonText(boolean recoveryDefault) {
         this.recoveryDefault = recoveryDefault;
-        splitButton.setText(recoveryDefault ? "Recover ECU" : "Update ECU firmware");
+        final UpdateMode mode = mainButtonModeFor(
+            resolveFlashPort(), isLiveConnection(), capabilityProvider.get().canUseDfu(),
+            isMatchingNoIniFailure(resolveFlashPort()));
+        splitButton.setText(recoveryDefault ? "Recover ECU" : mode == OPENBLT_MANUAL ? OPENBLT_MANUAL.displayText
+            : mode == OPENBLT_NO_INI ? OPENBLT_NO_INI.displayText
+            : confirmedUpToDate ? "Reflash anyway"
+            : confirmedNewerBuild ? "Update firmware" : primaryActionBranch == null
+                ? "Update ECU firmware" : "Update ECU · " + primaryActionBranch);
         matchFirmwareControlSizes();
+    }
+
+    public void setPrimaryActionBranch(@Nullable String branch) {
+        primaryActionBranch = branch == null || branch.trim().isEmpty() ? null : branch.trim();
+        refreshMainButtonText();
+    }
+
+    public void setPrimaryActionStatus(boolean upToDate, boolean newerBuild) {
+        confirmedUpToDate = upToDate;
+        confirmedNewerBuild = newerBuild;
+        refreshMainButtonText();
     }
 
     private boolean isDfuRecoveryDefault(@Nullable AvailableHardware hardware) {
@@ -188,6 +323,12 @@ public class ProgramSelector {
         }
         if (recoveryDefault) {
             startDfuRecovery(null, true);
+        } else if (mainButtonModeFor(resolveFlashPort(), isLiveConnection(),
+            capabilityProvider.get().canUseDfu(), isMatchingNoIniFailure(resolveFlashPort())) == OPENBLT_NO_INI) {
+            PortResult target = resolveNormalFlashPort();
+            if (target != null) {
+                startMainButtonUpdate(splitButton, target);
+            }
         } else {
             triggerUpdateFirmware();
         }
@@ -204,6 +345,12 @@ public class ProgramSelector {
         return currentPort(hardware.getKnownPorts(), selected);
     }
 
+    /** Current selection as reported by the latest scan; does not choose a fallback target. */
+    @Nullable
+    public PortResult getSelectedDetectedPort() {
+        return resolveFlashPort();
+    }
+
     /**
      * Resolve only a normal firmware-update target. DFU is intentionally excluded: it has its own
      * explicitly labelled and confirmed recovery action, never reached by the normal update shortcut.
@@ -211,6 +358,10 @@ public class ProgramSelector {
     private PortResult resolveNormalFlashPort() {
         final PortResult selected = (PortResult) comboPorts.getSelectedItem();
         final AvailableHardware hardware = connectivityContext.getCurrentHardware();
+        final PortResult current = currentPort(hardware.getKnownPorts(), selected);
+        if (isMatchingNoIniFailure(current)) {
+            return current;
+        }
         return resolveNormalFlashPort(
             selected,
             isLiveConnection(),
@@ -360,6 +511,28 @@ public class ProgramSelector {
         };
     }
 
+    private boolean isMatchingNoIniFailure(@Nullable PortResult port) {
+        if (port == null
+            || (port.type != SerialPortType.Ecu && port.type != SerialPortType.EcuWithOpenblt)
+            || LinkManager.isCanPort(port.port)) {
+            return false;
+        }
+        if (missingIniSignature(port) == null) {
+            return false;
+        }
+        return samePort(currentPort(connectivityContext.getCurrentHardware().getKnownPorts(), port), port);
+    }
+
+    @Nullable
+    private String missingIniSignature(PortResult port) {
+        MissingIniRecoveryState.Failure probedFailure = connectivityContext.getMissingIniRecoveryState().get();
+        if (probedFailure != null && probedFailure.port.equals(port.port)
+            && SignatureHelper.parse(probedFailure.signature) != null) {
+            return probedFailure.signature;
+        }
+        return null;
+    }
+
     private static boolean samePort(@Nullable PortResult left, @Nullable PortResult right) {
         return left != null && right != null && left.type == right.type && left.port.equals(right.port);
     }
@@ -469,6 +642,12 @@ public class ProgramSelector {
             case OPENBLT_MANUAL:
                 job = OpenBltManualJobFactory.createProduction(selectedPort, parent, connectivityContext);
                 break;
+            case OPENBLT_NO_INI:
+                String noIniSignature = missingIniSignature(selectedPort);
+                if (isMatchingNoIniFailure(selectedPort) && noIniSignature != null) {
+                    showNoIniUpdateConfirmation(parent, selectedPort);
+                }
+                return;
             case OPENBLT_AUTO:
                 job = new OpenBltAutoJob(selectedPort, parent, connectivityContext, linkManager);
                 break;
@@ -573,6 +752,44 @@ public class ProgramSelector {
 
     public void setLinkManager(@Nullable LinkManager linkManager) {
         this.linkManager = linkManager;
+        if (linkManager != null) {
+            linkManager.setMissingIniListener(new LinkManager.MissingIniListener() {
+                @Override
+                public void onMissingIni(String signature, String port) {
+                    connectivityContext.getMissingIniRecoveryState().record(port, signature);
+                    refreshForMissingIniChange();
+                }
+
+                @Override
+                public void onMissingIniCleared(String port) {
+                    connectivityContext.getMissingIniRecoveryState().clearForPort(port);
+                    refreshForMissingIniChange();
+                }
+
+                @Override
+                public void onConnectionAttempt(String port) {
+                    connectivityContext.getMissingIniRecoveryState().clearForPort(port);
+                    refreshForMissingIniChange();
+                }
+            });
+            LinkManager.MissingIniFailure failure = linkManager.getMissingIniFailure();
+            if (failure != null && SignatureHelper.parse(failure.signature) != null) {
+                connectivityContext.getMissingIniRecoveryState().record(failure.port, failure.signature);
+            }
+        }
+    }
+
+    private void refreshForMissingIniChange() {
+        Runnable refresh = () -> {
+            clearStaleNoIniUpdateConfirmation();
+            apply(connectivityContext.getCurrentHardware());
+            missingIniStateChanged.run();
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            refresh.run();
+        } else {
+            SwingUtilities.invokeLater(refresh);
+        }
     }
 
     public void setFirmwareUpdateInterceptor(Function<JComponent, Boolean> firmwareUpdateInterceptor) {
@@ -592,6 +809,10 @@ public class ProgramSelector {
         this.externalBusy = Objects.requireNonNull(externalBusy);
     }
 
+    public void setExternalPrimaryActionBusySupplier(BooleanSupplier busy) {
+        externalPrimaryActionBusy = Objects.requireNonNull(busy);
+    }
+
     void setDfuRecoveryConfirmationForTests(Predicate<String> confirmation) {
         confirmDfuRecoveryForTests = Objects.requireNonNull(confirmation);
     }
@@ -606,7 +827,7 @@ public class ProgramSelector {
      * "Update ECU" menu shortcut [tag:better_ux_for_flashing].
      */
     public void triggerUpdateFirmware() {
-        if (isJobRunning()) {
+        if (isJobRunning() || externalPrimaryActionBusy.getAsBoolean()) {
             return;
         }
         final PortResult targetPort = resolveNormalFlashPort();
@@ -637,7 +858,9 @@ public class ProgramSelector {
 
     @NotNull
     public static JComponent createHelpButton() {
-        return new URLLabel("HOWTO Update ECU firmware", UiProperties.getUpdateHelpUrl());
+        URLLabel help = new URLLabel("How it works ↗", UiProperties.getUpdateHelpUrl());
+        help.setToolTipText("How ECU firmware updates work");
+        return help;
     }
 
     public JPanel getControl() {
@@ -658,16 +881,159 @@ public class ProgramSelector {
         matchFirmwareControlSizes();
     }
 
+    /** Primary-action presentation used inside the live firmware summary card. */
+    public void useProminentCardStyle(Icon icon) {
+        prominentCardStyle = true;
+        updateModeAndButton.setLayout(new BoxLayout(updateModeAndButton, BoxLayout.Y_AXIS));
+        updateModeAndButton.setOpaque(false);
+        primaryActionRow.setOpaque(false);
+        content.setOpaque(false);
+        splitButton.setIcon(icon);
+        splitButton.useProminentStyle();
+        for (JComponent control : additionalFirmwareControls) {
+            control.setPreferredSize(null);
+        }
+        updateModeAndButton.remove(splitButton);
+        primaryActionRow.add(splitButton, 0);
+        rebuildFirmwareControls();
+    }
+
     public void addFirmwareControl(JComponent control) {
         additionalFirmwareControls.add(control);
-        updateModeAndButton.add(control, 0);
+        if (prominentCardStyle) {
+            rebuildFirmwareControls();
+        } else {
+            updateModeAndButton.add(control, 0);
+        }
         matchFirmwareControlSizes();
     }
 
+    public void addPrimaryFirmwareControl(JComponent control) {
+        primaryActionRow.add(control);
+        primaryActionRow.revalidate();
+    }
+
+    private void rebuildFirmwareControls() {
+        updateModeAndButton.setLayout(new BoxLayout(updateModeAndButton, BoxLayout.Y_AXIS));
+        updateModeAndButton.removeAll();
+        updateModeAndButton.add(primaryActionRow);
+        if (!additionalFirmwareControls.isEmpty()) {
+            updateModeAndButton.add(Box.createVerticalStrut(8));
+            for (JComponent control : additionalFirmwareControls) {
+                JPanel controlRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0));
+                controlRow.setOpaque(false);
+                controlRow.add(control);
+                updateModeAndButton.add(controlRow);
+                updateModeAndButton.add(Box.createVerticalStrut(6));
+            }
+            updateModeAndButton.remove(updateModeAndButton.getComponentCount() - 1);
+        }
+        updateModeAndButton.revalidate();
+        updateModeAndButton.repaint();
+        content.invalidate();
+        content.revalidate();
+    }
+
     private void matchFirmwareControlSizes() {
+        if (prominentCardStyle) {
+            return;
+        }
         Dimension size = splitButton.getPreferredSize();
         for (JComponent control : additionalFirmwareControls) {
             control.setPreferredSize(size);
+        }
+    }
+
+    private static final class ResponsiveActionRow extends JPanel {
+        private static final int GAP = 10;
+        private boolean stacked;
+
+        private ResponsiveActionRow() {
+            setLayout(null);
+            setOpaque(false);
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            boolean stacked = getWidth() > 0 && getWidth() < horizontalWidth();
+            int width = 0;
+            int count = 0;
+            for (Component component : getComponents()) {
+                if (!component.isVisible()) {
+                    continue;
+                }
+                Dimension size = component.getPreferredSize();
+                width = Math.max(width, size.width);
+                count++;
+            }
+            if (count == 0) {
+                return new Dimension();
+            }
+            return stacked
+                ? new Dimension(width, maxVisibleHeight() * count + GAP * (count - 1))
+                : new Dimension(horizontalWidth(), maxVisibleHeight());
+        }
+
+        @Override
+        public void doLayout() {
+            boolean nextStacked = getWidth() < horizontalWidth();
+            if (stacked != nextStacked) {
+                stacked = nextStacked;
+                if (getParent() != null) {
+                    getParent().revalidate();
+                }
+            }
+            int count = 0;
+            int rowHeight = maxVisibleHeight();
+            for (Component component : getComponents()) {
+                if (component.isVisible()) {
+                    count++;
+                }
+            }
+            if (count == 0) {
+                return;
+            }
+            if (stacked) {
+                int y = (getHeight() - rowHeight * count - GAP * (count - 1)) / 2;
+                for (Component component : getComponents()) {
+                    if (component.isVisible()) {
+                        Dimension size = component.getPreferredSize();
+                        component.setBounds((getWidth() - size.width) / 2, y, size.width, rowHeight);
+                        y += rowHeight + GAP;
+                    }
+                }
+            } else {
+                int x = (getWidth() - horizontalWidth()) / 2;
+                for (Component component : getComponents()) {
+                    if (component.isVisible()) {
+                        Dimension size = component.getPreferredSize();
+                        component.setBounds(x, (getHeight() - rowHeight) / 2, size.width, rowHeight);
+                        x += size.width + GAP;
+                    }
+                }
+            }
+        }
+
+        private int horizontalWidth() {
+            int width = 0;
+            int count = 0;
+            for (Component component : getComponents()) {
+                if (component.isVisible()) {
+                    width += component.getPreferredSize().width;
+                    count++;
+                }
+            }
+            return count == 0 ? 0 : width + GAP * (count - 1);
+        }
+
+        private int maxVisibleHeight() {
+            int height = 0;
+            for (Component component : getComponents()) {
+                if (component.isVisible()) {
+                    height = Math.max(height, component.getPreferredSize().height);
+                }
+            }
+            return height;
         }
     }
 
@@ -680,6 +1046,7 @@ public class ProgramSelector {
     /** Snapshot inputs permit hardware-free testing of the actual buttons and menu. */
     JPopupMenu apply(AvailableHardware currentHardware, boolean supportsDfu, boolean obfuscated,
                      String bundleTarget, String effectiveTarget) {
+        clearStaleNoIniUpdateConfirmation();
         boolean isJobRunning = isJobRunning();
         boolean additionalControlVisible = additionalFirmwareControls.stream().anyMatch(Component::isVisible);
         noHardware.setVisible(currentHardware.isEmpty());
@@ -721,8 +1088,12 @@ public class ProgramSelector {
             }
         }
 
-        if (hasSerialPorts) {
+        // A live CAN ECU (PCAN/SocketCAN) can be commanded into OpenBLT just like a serial one;
+        // the flash itself then goes through the CAN flasher (OPENBLT_CAN), not the serial manual job.
+        if (hasSerialPorts || isCanEcu(selectedPort)) {
             addMenuItem(popupMenu, OPENBLT_SWITCH);
+        }
+        if (hasSerialPorts) {
             addMenuItem(popupMenu, OPENBLT_MANUAL);
             PortResult selected = resolveFlashPort();
             if (isEmergencyWipeAvailable(selected)) {
@@ -738,9 +1109,10 @@ public class ProgramSelector {
         splitButton.setPopupMenu(popupMenu.getComponentCount() > 0 ? popupMenu : null);
         final boolean recoveryDefault = isDfuRecoveryDefault(currentHardware);
         final UpdateMode normalMode = flashPort == null ? null
-            : mainButtonModeFor(flashPort, isLiveConnection(), canUseDfu);
+            : mainButtonModeFor(flashPort, isLiveConnection(), canUseDfu,
+                isMatchingNoIniFailure(flashPort));
         splitButton.setMainButtonEnabled(recoveryDefault ? recoveryAvailable && !isJobRunning
-            : shouldEnableMainButton(hasFirmwareTarget, isJobRunning, normalMode));
+            : shouldEnableMainButton(hasFirmwareTarget, isJobRunning || externalPrimaryActionBusy.getAsBoolean(), normalMode));
         splitButton.setArrowButtonEnabled(popupMenu.getComponentCount() > 0 && !isJobRunning);
 
         // Keep the main-button mode/label in sync with the connection state too (not just combo changes):
@@ -841,6 +1213,12 @@ public class ProgramSelector {
             case OPENBLT_CAN:
                 return capabilityProvider.get().windows && hardware.isPCANConnected();
             case OPENBLT_SWITCH:
+                // Over CAN the reboot command can only travel on the existing live connection —
+                // there is no way to open a second session on the single-client CAN channel.
+                return selected != null && hardware.isPortAvailable(selected)
+                    && (hasRealSerialPort(java.util.Collections.singletonList(selected))
+                        || (isCanEcu(selected) && hasMatchingLiveConnection(selected, isLiveConnection(),
+                            linkManager == null ? null : linkManager.getLastTriedPort())));
             case OPENBLT_MANUAL:
                 return selected != null && hardware.isPortAvailable(selected)
                     && hasRealSerialPort(java.util.Collections.singletonList(selected));

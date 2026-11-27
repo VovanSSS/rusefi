@@ -84,6 +84,7 @@
 #include "main_trigger_callback.h"
 #include "flash_main.h"
 #include "extra_flash_pages.h"
+#include "storage.h"
 
 #include "tunerstudio_io.h"
 #include "malfunction_central.h"
@@ -103,7 +104,6 @@
 #include "bench_test.h"
 #include "status_loop.h"
 #include "mmc_card.h"
-#include "board_overrides.h"
 
 #if EFI_SIMULATOR
 #include "rusEfiFunctionalTest.h"
@@ -208,8 +208,10 @@ static uint8_t* getWorkingPageAddr(TsChannelBase* tsChannel, size_t page, size_t
 	case TS_PAGE_FS_IMAGE_SIZE:
 		{
 			uint32_t* data32 = reinterpret_cast<uint32_t*>(tsChannel->scratchBuffer + TS_PACKET_HEADER_SIZE);
-			// TODO: endian convert?
-			data32[0] = getStorageImageSize();
+			// READ32 filesystem metadata uses little-endian on every MCU.
+			uint32_t length = getStorageImageSize();
+			uint8_t* bytes = reinterpret_cast<uint8_t*>(data32);
+			for (unsigned i = 0; i < 4; i++) bytes[i] = length >> (8 * i);
 			return (uint8_t *)tsChannel->scratchBuffer + TS_PACKET_HEADER_SIZE;
 		}
 	case TS_PAGE_FS_IMAGE_DATA:
@@ -379,6 +381,9 @@ void TunerStudio::handleWriteChunkCommand(TsChannelBase* tsChannel, uint16_t pag
 
 	onCalibrationWrite(page, offset, count);
 
+#if EFI_CONFIGURATION_STORAGE && !EFI_UNIT_TEST
+	chibios_rt::MutexLocker lock(tuneSaveMutex);
+#endif
 	// Special case
 	if (page == TS_PAGE_SETTINGS) {
 		if (isLockedFromUser()) {
@@ -389,6 +394,11 @@ void TunerStudio::handleWriteChunkCommand(TsChannelBase* tsChannel, uint16_t pag
 		// Skip the write if a preset was just loaded - we don't want to overwrite it
 		// [tag:popular_vehicle]
 		if (!needToTriggerTsRefresh()) {
+#if EFI_CONFIGURATION_STORAGE && !EFI_UNIT_TEST
+			if (memcmp(addr, content, count) != 0) {
+				storageInvalidateValidatedTuneWrite(EFI_SETTINGS_RECORD_ID);
+			}
+#endif
 			memcpy(addr, content, count);
 		} else {
 			efiPrintf("Ignoring TS -> Page %d write chunk offset %d count %d (output_count=%d)",
@@ -402,6 +412,11 @@ void TunerStudio::handleWriteChunkCommand(TsChannelBase* tsChannel, uint16_t pag
 		// huh, why is this NOT within above 'needToTriggerTsRefresh()' condition?
 		call_board_override(custom_board_ConfigOverrides);
 	} else {
+#if EFI_CONFIGURATION_STORAGE && !EFI_UNIT_TEST
+		if ((page == TS_PAGE_SECOND_TABLES || page == TS_PAGE_LUA) && memcmp(addr, content, count) != 0) {
+			storageInvalidateValidatedTuneWrite(page == TS_PAGE_SECOND_TABLES ? EFI_SECOND_TABLES_RECORD_ID : EFI_LUA_PAGE_RECORD_ID);
+		}
+#endif
 		memcpy(addr, content, count);
 	}
 
@@ -446,6 +461,9 @@ void TunerStudio::handleCrc32Check(TsChannelBase *tsChannel, uint32_t page, uint
 		finishPendingBurn(tsChannel);
 	}
 	if (!tsChannel->settingsBurnPending) {
+#if EFI_CONFIGURATION_STORAGE && !EFI_UNIT_TEST
+		chibios_rt::MutexLocker lock(tuneSaveMutex);
+#endif
 		// todo: rename to onConfigCrc?
 		ConfigurationWizard::onConfigOnStartUpOrBurn(false);
 	}
@@ -565,30 +583,9 @@ void TunerStudio::handlePageReadCommand(TsChannelBase* tsChannel, uint32_t page,
 void requestBurn() {
 #if !EFI_UNIT_TEST
 	onBurnRequest();
-
 #if EFI_CONFIGURATION_STORAGE
 	setNeedToWriteConfiguration();
 #endif /* EFI_CONFIGURATION_STORAGE */
-#endif // !EFI_UNIT_TEST
-}
-
-// Board policy gate for TS burns: see the declaration in board_overrides.h.
-std::optional<setup_custom_bool_type> custom_board_allowTsBurn;
-
-// Burn a flash-backed extra page unless the board forbids burns right now
-// (engine running). Returns false when the burn was skipped.
-static bool burnExtraFlashPageIfAllowed(StorageItemId id) {
-#if !EFI_UNIT_TEST
-	if (get_board_override_result(custom_board_allowTsBurn, true)) {
-		burnExtraFlashPage(id);
-		return true;
-	}
-
-	efiPrintf("WARNING: TS burn skipped (board policy)");
-	return false;
-#else
-	(void)id;
-	return true;
 #endif // !EFI_UNIT_TEST
 }
 
@@ -596,31 +593,52 @@ static bool burnExtraFlashPageIfAllowed(StorageItemId id) {
 // TS normally waits 500ms; 2s keeps clients without a CRC check from blocking forever the write.
 static constexpr float SETTINGS_BURN_TIMEOUT_MS = 2000;
 
+static bool queueValidatedSettingsBurn() {
+#if EFI_UNIT_TEST
+	setNeedToWriteConfiguration();
+#elif EFI_CONFIGURATION_STORAGE
+	return storageRequestValidatedTuneWrite(EFI_SETTINGS_RECORD_ID);
+#endif
+	return true;
+}
+
 void TunerStudio::finishPendingBurn(TsChannelBase* tsChannel) {
 	if (!tsChannel->settingsBurnPending) {
 		return;
 	}
 
 	tsChannel->settingsBurnPending = false;
+#if EFI_CONFIGURATION_STORAGE && !EFI_UNIT_TEST
+	chibios_rt::MutexLocker lock(tuneSaveMutex);
+#endif
 	const uint32_t crcBefore = crc32(engineConfiguration, sizeof(persistent_config_s));
 	Timer t;
 	t.reset();
 
 	efiPrintf("Finishing pending TS burn");
-	validateConfigOnStartUpOrBurn(true);
+	const bool valid = validateConfigOnStartUpOrBurn(true);
 
-	// problem: 'popular vehicles' dialog has 'Burn' which is very NOT helpful on that dialog
-	// since users often click both buttons producing a conflict between ECU desire to change settings
-	// and TS desire to send TS calibration snapshot into ECU
-	// Skip the burn if a preset was just loaded - we don't want to overwrite it
-	// [tag:popular_vehicle]
-	if (!needToTriggerTsRefresh()) {
-		if (get_board_override_result(custom_board_allowTsBurn, true)) {
-			efiPrintf("TS -> Burn, we are allowed to burn");
-			requestBurn();
-		} else {
-			efiPrintf("WARNING: TS burn skipped (board policy)");
+		// problem: 'popular vehicles' dialog has 'Burn' which is very NOT helpful on that dialog
+		// since users often click both buttons producing a conflict between ECU desire to change settings
+		// and TS desire to send TS calibration snapshot into ECU
+		// Skip the burn if a preset was just loaded - we don't want to overwrite it
+		// [tag:popular_vehicle]
+	if (valid && !needToTriggerTsRefresh()) {
+		// The tune can be repaired over USB after a critical fault, but do not
+		// reconfigure partially initialized or shut-down hardware. Reboot to apply.
+#if !EFI_UNIT_TEST
+		if (!hasFirmwareError() && hasRememberedConfiguration) {
+			onBurnRequest();
+			if (hasFirmwareError()) {
+				return;
+			}
 		}
+#endif
+		if (!queueValidatedSettingsBurn()) {
+			efiPrintf("TS -> Burn not queued: storage mailbox full");
+		}
+	} else if (!valid) {
+		efiPrintf("TS -> Burn rejected by tune validation");
 	}
 
 	if (crcBefore != crc32(engineConfiguration, sizeof(persistent_config_s))) {
@@ -643,16 +661,32 @@ void TunerStudio::handlePendingBurnTimeout(TsChannelBase* tsChannel) {
 void TunerStudio::handleBurnCommand(TsChannelBase* tsChannel, uint16_t page) {
 	if (page == TS_PAGE_SETTINGS) {
 		tsState.burnCommandCounter++;
-		// Only page 0 needs deferral (see #9938)
-		// Extra-page and lua are wrote normally
+		// Page 0 fixes must wait until after the client's CRC check (see #9938).
 		efiPrintf("TS -> Burn, waiting for CRC");
 		tsChannel->settingsBurnPending = true;
 	} else if (page == TS_PAGE_SCATTER_OFFSETS) {
 		/* do nothing */
-	} else if (page == TS_PAGE_SECOND_TABLES) {
-		burnExtraFlashPageIfAllowed(EFI_SECOND_TABLES_RECORD_ID);
-	} else if (page == TS_PAGE_LUA) {
-		burnExtraFlashPageIfAllowed(EFI_LUA_PAGE_RECORD_ID);
+	} else if (page == TS_PAGE_SECOND_TABLES || page == TS_PAGE_LUA) {
+#if EFI_CONFIGURATION_STORAGE && !EFI_UNIT_TEST
+		chibios_rt::MutexLocker lock(tuneSaveMutex);
+#endif
+		const auto id = page == TS_PAGE_SECOND_TABLES ? EFI_SECOND_TABLES_RECORD_ID : EFI_LUA_PAGE_RECORD_ID;
+		if (getExtraPageSize(id) == 0 || !validateConfigForSave()) {
+			sendErrorCode(tsChannel, TS_RESPONSE_OUT_OF_RANGE, "Burn rejected by tune validation");
+			return;
+		}
+#if (EFI_STORAGE_INT_FLASH == TRUE) && (EFI_STORAGE_MFS != TRUE) && !EFI_SIMULATOR
+		// These pages share the settings erase sector. Queue a normal full save.
+		const bool queued = queueValidatedSettingsBurn();
+#elif EFI_CONFIGURATION_STORAGE && !EFI_UNIT_TEST
+		const bool queued = storageRequestValidatedTuneWrite(id);
+#else
+		const bool queued = true;
+#endif
+		if (!queued) {
+			sendErrorCode(tsChannel, TS_RESPONSE_OVERRUN, "Burn not queued: storage mailbox full");
+			return;
+		}
 	} else {
 		sendErrorCode(tsChannel, TS_RESPONSE_OUT_OF_RANGE, "ERROR: Burn invalid page");
 		return;
@@ -1007,7 +1041,12 @@ int TunerStudio::handleCrcCommand(TsChannelBase* tsChannel, char *data, int inco
 	const uint16_t* data16 = reinterpret_cast<uint16_t*>(data);
 	uint32_t data32[3];
 	if (incomingPacketSize >= 13) {
-		memcpy(&data32[0], data, sizeof(data32));
+		// READ32 and CRC32 wire arguments are little-endian, including on PPC.
+		for (unsigned i = 0; i < 3; i++) {
+			const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data) + 4 * i;
+			data32[i] = uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8)
+				| (uint32_t(bytes[2]) << 16) | (uint32_t(bytes[3]) << 24);
+		}
 	}
 
 	// only few commands have page argument, default page is 0
@@ -1122,6 +1161,19 @@ int TunerStudio::handleCrcCommand(TsChannelBase* tsChannel, char *data, int inco
 			uint16_t subsystem = wireBe16(data16[0]);
 			uint16_t index = wireBe16(data16[1]);
 
+#if EFI_CONFIGURATION_STORAGE
+			const bool editsSettings = (subsystem == TS_BENCH_CATEGORY && index == LTFT_APPLY_TO_VE)
+				|| (subsystem == TS_X14 && (index == TS_SET_STEPPER_IDLE || index == TS_GRAB_PEDAL_UP
+					|| index == TS_GRAB_PEDAL_WOT || index == TS_GRAB_TPS_CLOSED || index == TS_GRAB_TPS_OPEN
+					|| index == TS_ESTIMATE_TORQUE_TABLE));
+			if (editsSettings) {
+				chibios_rt::MutexLocker lock(tuneSaveMutex);
+				storageInvalidateValidatedTuneWrite(EFI_SETTINGS_RECORD_ID);
+				executeTSCommand(subsystem, index);
+				sendOkResponse(tsChannel);
+				break;
+			}
+#endif
 			executeTSCommand(subsystem, index);
 		}
 #endif /* EFI_SIMULATOR || EFI_PROD_CODE */

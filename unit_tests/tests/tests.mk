@@ -12,6 +12,7 @@ TESTS_SRC_CPP = \
 	tests/controllers/test_at32_port.cpp \
 	tests/test_slcan.cpp \
 	tests/test_hardware_pwm.cpp \
+	tests/test_harley_acr.cpp \
 	../simulator/flash_storage.cpp \
 	tests/controllers/test_simulator_flash.cpp \
 	tests/test_scoped_logs.cpp \
@@ -56,6 +57,7 @@ TESTS_SRC_CPP = \
 	tests/trigger/test_gm_lt1_optispark.cpp \
 	tests/trigger/test_nissan_vk56.cpp \
 	tests/trigger/test_suzuki_36_2_2.cpp \
+	tests/trigger/test_real_suzuki_k6a.cpp \
 	tests/trigger/test_real_nissan_hr.cpp \
 	tests/trigger/test_real_nissan_hr_vvt.cpp \
 	tests/trigger/test_real_k24a2.cpp \
@@ -72,6 +74,7 @@ TESTS_SRC_CPP = \
 	tests/trigger/test_injection_scheduling.cpp \
 	tests/trigger/test_instant_rpm.cpp \
 	tests/trigger/test_teeth_to_logicdata.cpp \
+	tests/test_sd_log_file_extension.cpp \
 	tests/trigger/test_logicdata_to_csv.cpp \
 	tests/sent/test_sent.cpp \
 	tests/ignition_injection/injection_mode_transition.cpp \
@@ -81,6 +84,7 @@ TESTS_SRC_CPP = \
 	tests/ignition_injection/test_hd_cranking.cpp \
 	tests/ignition_injection/test_hd_cranking2.cpp \
 	tests/ignition_injection/test_ignition_scheduling.cpp \
+	tests/ignition_injection/test_spark_outputs.cpp \
 	tests/ignition_injection/test_burst_knock.cpp \
 	tests/ignition_injection/test_wot_enrichment.cpp \
 	tests/ignition_injection/test_fuelCut.cpp \
@@ -231,6 +235,7 @@ TESTS_SRC_CPP = \
 	tests/test_limp.cpp \
 	tests/test_tcu.cpp \
 	tests/test_hellen_board_id.cpp \
+	tests/test_board_id.cpp \
 	tests/sensor/test_frequency_sensor.cpp \
 	tests/sensor/test_turbocharger_speed_converter.cpp \
 	tests/sensor/test_vehicle_speed_converter.cpp \
@@ -257,6 +262,7 @@ TESTS_SRC_CPP = \
 	tests/actuators/boost/test_open_loop_multipliers.cpp \
 	tests/actuators/boost/test_closed_loop_adders.cpp \
 	tests/controllers/can/test_can_rx.cpp \
+	tests/controllers/can/test_can_vss.cpp \
 	tests/controllers/can/test_can_msg_tx.cpp \
 	tests/controllers/can/test_can_serial.cpp \
 	tests/controllers/can/test_can_wideband.cpp \
@@ -283,3 +289,5 @@ TESTS_SRC_CPP = \
 	tests/controllers/can/dash/test_can_bmw_e46.cpp \
 	tests/controllers/algo/rotational_idle/test_rotational_idle.cpp \
 	tests/bean/test_bean_logic.cpp
+
+TESTS_SRC_CPP += $(UNIT_TESTS_DIR)/tests/trigger/test_m749_board_hooks.cpp

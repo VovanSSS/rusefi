@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyChar;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -59,7 +60,7 @@ public class BinaryProtocolTest {
 
     @Test
     public void test() {
-        byte[] packet = BinaryProtocol.smartPacketPrefix2(2000, 1000, false);
+        byte[] packet = BinaryProtocol.smartPacketPrefix2(0, 2000, 1000, false, java.nio.ByteOrder.LITTLE_ENDIAN);
         byte[] fullRequest = BinaryProtocol.getFullRequest((byte) Integration.TS_READ_COMMAND, packet);
         assertArrayEquals(new byte[]{
                 'R',
@@ -71,7 +72,7 @@ public class BinaryProtocolTest {
 
     @Test
     public void testSinglePage() {
-        byte[] packet = BinaryProtocol.smartPacketPrefix2(2000, 1000, true);
+        byte[] packet = BinaryProtocol.smartPacketPrefix2(0, 2000, 1000, true, java.nio.ByteOrder.LITTLE_ENDIAN);
         byte[] fullRequest = BinaryProtocol.getFullRequest((byte) Integration.TS_READ_COMMAND, packet);
         assertArrayEquals(new byte[]{
                 'R',
@@ -82,7 +83,7 @@ public class BinaryProtocolTest {
 
     @Test
     public void testCrcCheck() {
-        byte[] packet = BinaryProtocol.smartPacketPrefix2(0, 21000, false);
+        byte[] packet = BinaryProtocol.smartPacketPrefix2(0, 0, 21000, false, java.nio.ByteOrder.LITTLE_ENDIAN);
         byte[] fullRequest = BinaryProtocol.getFullRequest((byte) Integration.TS_CRC_CHECK_COMMAND, packet);
         assertArrayEquals(new byte[]{
                 'k',
@@ -105,7 +106,7 @@ public class BinaryProtocolTest {
     public void testChunkWrite() {
         int offset = 123;
         byte[] content = new byte[]{0x11, 0x22};
-        byte[] header = BinaryProtocol.smartPacketPrefix2(offset, content.length, false);
+        byte[] header = BinaryProtocol.smartPacketPrefix2(0, offset, content.length, false, java.nio.ByteOrder.LITTLE_ENDIAN);
         byte[] packet = new byte[header.length + content.length];
         System.arraycopy(header, 0, packet, 0, header.length);
         System.arraycopy(content, 0, packet, header.length, content.length);
@@ -152,6 +153,37 @@ public class BinaryProtocolTest {
         try {
             protocol.writeInBlocks(new byte[LUA_PAGE_SIZE], 0, 0, LUA_PAGE_SIZE, LUA_PAGE);
             assertIssue10134TargetSafeChunks(requests);
+        } finally {
+            stream.close();
+        }
+    }
+
+    @Test
+    public void secondaryBurnMustNotConsumePendingMainPageBurn() {
+        TestStream stream = new TestStream();
+        BinaryProtocol protocol = createProtocol(stream);
+        List<Integer> burnedPages = new ArrayList<>();
+        doAnswer(invocation -> {
+            char command = invocation.getArgument(0);
+            if (command == Integration.TS_BURN_COMMAND) {
+                byte[] packet = invocation.getArgument(1);
+                burnedPages.add(packet == null ? 0 : unsignedShort(packet, 0));
+                return new byte[]{Integration.TS_RESPONSE_BURN_OK};
+            }
+            return new byte[]{Integration.TS_RESPONSE_OK};
+        }).when(protocol).executeCommand(anyChar(), any(), anyString());
+
+        try {
+            protocol.writeInBlocks(new byte[]{1}, 0, 0, 1, LUA_PAGE);
+            protocol.burn();
+            assertTrue(burnedPages.isEmpty(), "Secondary writes must not create a main-page burn request");
+
+            protocol.writeInBlocks(new byte[]{1}, 0, 0, 1, 0);
+            assertTrue(protocol.burnPage(LUA_PAGE));
+            protocol.burn();
+
+            assertEquals(java.util.Arrays.asList(LUA_PAGE, 0), burnedPages,
+                "A secondary burn must leave the pending main-page burn intact");
         } finally {
             stream.close();
         }
