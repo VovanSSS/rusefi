@@ -51,8 +51,10 @@ ImageChecks checkImages(Read read, Heartbeat heartbeat) {
     boot = crcRange(read, heartbeat, 0x08201000, 0x2CFFC, boot);
     const uint32_t calibrationStart = boot == I812BootCrc ? 0x08069000 : 0x08060000;
     auto calibration = crcRange(read, heartbeat, calibrationStart, 0x0807FFFC - calibrationStart, 0xFFFFFFFF);
+    // The calibration CRC is runtime-mutated by the OEM application and is not
+    // owned by the rusEFI software image, so it is not part of the validity gate.
     return {software, calibration, boot,
-        software == readWord(read, 0x080FFFFC) && calibration == readWord(read, 0x0807FFFC) &&
+        software == readWord(read, 0x080FFFFC) &&
         boot == readWord(read, 0x0822DFFC) && (boot == I865BootCrc || boot == I812BootCrc || boot == I872BootCrc) &&
         readWord(read, 0x08001000) == 0x20020000 && readWord(read, 0x08001004) == 0x08080001};
 }

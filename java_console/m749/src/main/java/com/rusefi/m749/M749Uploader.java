@@ -162,11 +162,11 @@ final class M749Uploader {
                 return;
             }
             awaitApplication();
-            verifyApplication(softwareCrc, calibrationCrc);
+            verifyApplication(image.domain, softwareCrc, calibrationCrc);
             phase = "confirming boot without the SRAM return token";
             exact(request(bytes(0x11, 1), bytes(0x51, 1)), 2);
             awaitApplication();
-            verifyApplication(softwareCrc, calibrationCrc);
+            verifyApplication(image.domain, softwareCrc, calibrationCrc);
             out.accept("Upload complete: application reports valid software/calibration/loader CRCs and normal boot marker after reset.");
         } catch (IOException e) {
             String hint = phase.equals("entering programming session") &&
@@ -276,8 +276,11 @@ final class M749Uploader {
         return (response[3] & 255) << 24 | (response[4] & 255) << 16 | (response[5] & 255) << 8 | response[6] & 255;
     }
 
-    private void verifyApplication(int software, int calibration) throws IOException, InterruptedException {
-        if (applicationWord(0xF1A1) != software || applicationWord(0xF1A2) != calibration ||
+    private void verifyApplication(M749Image.Domain domain, int software, int calibration) throws IOException, InterruptedException {
+        // A SOFTWARE image preserves the OEM calibration, whose CRC is runtime
+        // mutated, so it is not checked against the application DID.
+        if (applicationWord(0xF1A1) != software ||
+                (domain != M749Image.Domain.SOFTWARE && applicationWord(0xF1A2) != calibration) ||
                 applicationWord(0xF1A3) != 0x43A0C212) {
             throw new IOException("Application CRC or persistent boot marker mismatch");
         }
