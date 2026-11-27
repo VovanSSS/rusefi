@@ -246,14 +246,14 @@ public final class M749Cli {
 
     private static void usage(Consumer<String> out) {
         M749ConnectionOptions.usage(out);
-        out.accept("M74.9 CLI (500 kbit/s, 7E0/7E8; supported I812/I865/I872 resident loaders)");
+        out.accept("M74.9 CLI (500 kbit/s, 7E0/7E8; supported I812/I832/I865 resident loaders)");
         out.accept("Usage: m749-cli [channel]                 identify ECU; defaults to SLCAN auto when omitted");
         out.accept("       m749-cli --identify [--slcan PORT|auto | --socketcan IFACE | --channel PCAN_USBBUS1|auto]  query ECU without session changes");
         out.accept("       m749-cli --list                    list PCAN channels");
         out.accept("       m749-cli --read-flash [OUTPUT.bin] [--slcan PORT|auto | --socketcan IFACE | --channel PCAN_USBBUS1|auto]");
         out.accept("                  [--resume] [--helper-running] [--reset-after]; add --help for read options");
         out.accept("       m749-cli --write-flash FILE [--dry-run] [--slcan PORT|auto | --socketcan IFACE | --channel CHANNEL]");
-        out.accept("       HEX/SREC: rusEFI software. BIN: I812/I865/I872 full backup, restore application/calibration only.");
+        out.accept("       HEX/SREC: rusEFI software. BIN: I812/I832/I865 full backup, restore application/calibration only.");
         out.accept("       --upload and --write-flash are aliases; both default to SLCAN auto.");
         out.accept("       m749-cli --upload FILE --dry-run   validate HEX/SREC/OEM BIN without hardware");
         out.accept("       m749-cli --upload FILE --channel PCAN_USBBUS1 [--calibration] [--verify-bytes]");
