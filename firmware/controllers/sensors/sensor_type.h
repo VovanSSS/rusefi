@@ -109,6 +109,11 @@ enum class SensorType : unsigned char {
 
 	Maf2,	// Second bank MAF sensor
 
+	// todo: finish implementation?
+	Map2,
+	MapSlow2,
+	MapFast2,
+
 	// Pressure sensor after compressor, before intercooler
 	CompressorDischargePressure,
 	CompressorDischargeTemperature,
