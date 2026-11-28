@@ -15,8 +15,8 @@ set -eu
 
 ELF="$1"
 NM="${NM:-$(command -v arm-none-eabi-nm || true)}"
-if [ -z "$NM" ] && [ -x /opt/arm-gnu-toolchain/bin/arm-none-eabi-nm ]; then
-  NM=/opt/arm-gnu-toolchain/bin/arm-none-eabi-nm
+if [ -z "$NM" ] && [ -x /Applications/ArmGNUToolchain/15.3.rel2/arm-none-eabi/bin/arm-none-eabi-nm ]; then
+  NM=/Applications/ArmGNUToolchain/15.3.rel2/arm-none-eabi/bin/arm-none-eabi-nm
 fi
 if [ -z "$NM" ]; then
   echo "ZW-COVERAGE: arm-none-eabi-nm not found" >&2

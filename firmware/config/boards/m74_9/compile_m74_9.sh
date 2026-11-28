@@ -22,7 +22,7 @@ BOARD_DIR_REL=config/boards/m74_9
 META=$BOARD_DIR_REL/meta-info.env
 
 cd "$SCRIPT_DIR/../../.."   # firmware/
-export PATH="/opt/arm-gnu-toolchain/bin:$PATH"
+export PATH="/Applications/ArmGNUToolchain/15.3.rel2/arm-none-eabi/bin:$PATH"
 
 # 1. Main application (regenerates the shared config/ generated headers).
 . config/boards/common_script_read_meta_env.inc "$META" >/dev/null 2>&1
