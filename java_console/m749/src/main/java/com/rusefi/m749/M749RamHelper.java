@@ -98,8 +98,7 @@ final class M749RamHelper {
 
     private void writeRam(int address, byte[] data, Consumer<String> out) throws IOException, InterruptedException {
         if (data.length == 0 || !((address == 0x2001BA00 && data.length <= 6656) ||
-                (address == M749UsdPatcher.COMMAND && data.length == 32) ||
-                ((address == M749UsdPatcher.REPORT || address == M749BootDiagnostic.ADDRESS) && data.length == 64))) {
+                (address == M749BootDiagnostic.ADDRESS && data.length == 64))) {
             throw new IllegalArgumentException("Unsupported RAM staging range");
         }
         for (int offset = 0; offset < data.length; offset += 512) {
@@ -117,15 +116,6 @@ final class M749RamHelper {
         upload(load(), out);
         byte[] ready = bytes(0x71, 1, 0xF0, 0, 0x7C, 0, 0);
         exact(bytes(0x31, 1, 0xF0, 0, 0x20, 1, 0xBA, 0), ready, ready.length);
-    }
-
-    byte[] readPatchRecord(int address, int length) throws IOException, InterruptedException {
-        if (length < 1 || length > MAX_BLOCK || !(
-                (address >= M749UsdPatcher.SNAPSHOT && (long) address + length <= M749UsdPatcher.SNAPSHOT + 4096L) ||
-                (address == M749UsdPatcher.REPORT && length == 64))) {
-            throw new IllegalArgumentException("Unsupported patcher record range");
-        }
-        return readAddress(address, length);
     }
 
     void probe() throws IOException, InterruptedException {
@@ -146,15 +136,6 @@ final class M749RamHelper {
     byte[] read(int address, int length) throws IOException, InterruptedException {
         requireRange(address, length);
         if (length > MAX_BLOCK) { throw new IllegalArgumentException("Maximum read block is 4080 bytes"); }
-        return readAddress(address, length);
-    }
-
-    // Keep USD separate from the public main-flash range; no arbitrary memory reads.
-    byte[] readUsd(int address, int length) throws IOException, InterruptedException {
-        if (address < M749UsdReader.BASE || length < 1 || length > MAX_BLOCK ||
-                (long) address + length > (long) M749UsdReader.BASE + M749UsdReader.SIZE) {
-            throw new IllegalArgumentException("USD read must be within 0x1FFFC000..0x1FFFCFFF, at most 4080 bytes");
-        }
         return readAddress(address, length);
     }
 
