@@ -167,10 +167,10 @@
          6000
 </constant>
         <constant cols="4" digits="1" name="alternatorVoltageTargetTable" rows="4" units="volts">
-         13.5 14.6 14.6 14.6
-         13.5 14.6 14.6 14.6
-         13.5 14.6 14.6 14.6
-         13.5 14.6 14.6 14.6
+         14.4 14.6 14.6 14.6
+         14.4 14.6 14.6 14.6
+         14.4 14.6 14.6 14.6
+         14.4 14.6 14.6 14.6
 </constant>
         <constant name="alwaysInstantRpm">"no"</constant>
         <constant name="alwaysWriteSdCard">"no"</constant>
@@ -591,7 +591,7 @@
          900
          1050
 </constant>
-        <constant digits="0" name="byFirmwareVersion" units="index">20261102</constant>
+        <constant digits="0" name="byFirmwareVersion" units="index">20261127</constant>
         <constant digits="0" name="calibrationBirthday" units="">20260815</constant>
         <constant digits="0" name="camDecoder2jzPosition" units="angle">95</constant>
         <constant digits="0" name="camDecoder2jzPrecision" units="">40</constant>
@@ -1071,15 +1071,15 @@
         <constant digits="0" name="engineSnifferRpmThreshold" units="RPM">2500</constant>
         <constant name="engineSyncCam">"Intake First Bank"</constant>
         <constant name="engineType">"MINIMAL_PINS"</constant>
-        <constant digits="4" name="etb_dFactor" units="">0.08</constant>
-        <constant digits="4" name="etb_iFactor" units="">1.0</constant>
-        <constant digits="0" name="etb_iTermMax" units="">6</constant>
-        <constant digits="0" name="etb_iTermMin" units="">-6</constant>
+        <constant digits="4" name="etb_dFactor" units="">0.01</constant>
+        <constant digits="4" name="etb_iFactor" units="">0.0</constant>
+        <constant digits="0" name="etb_iTermMax" units="">60</constant>
+        <constant digits="0" name="etb_iTermMin" units="">-60</constant>
         <constant digits="0" name="etb_maxValue" units="">100</constant>
         <constant digits="0" name="etb_minValue" units="">-100</constant>
         <constant digits="0" name="etb_offset" units="">0</constant>
         <constant digits="0" name="etb_periodMs" units="ms">0</constant>
-        <constant digits="4" name="etb_pFactor" units="">5.0</constant>
+        <constant digits="4" name="etb_pFactor" units="">9.0</constant>
         <constant name="etb_use_two_wires">"no"</constant>
         <constant cols="1" digits="0" name="etbBiasBins" rows="8" units="target TPS position">
          0
@@ -2396,7 +2396,7 @@
          2.8 5.7 9.2 12.0 13.9 15.3 16.5 17.9 20.1 21.9 22.9 23.3 23.4 23.4 23.5 23.7 23.9 24.1 24.5 24.9 25.5 26.3 27.1 27.8 28.5 29.0 29.3 29.7 29.9 30.0
 </constant>
         <constant name="ignKeyAdcChannel">"NONE"</constant>
-        <constant digits="0" name="ignKeyAdcDivider" units="">0</constant>
+        <constant digits="2" name="ignKeyAdcDivider" units="coef">0.0</constant>
         <constant name="ignOverrideMode">"None"</constant>
         <constant cols="1" digits="0" name="ignTrimLoadBins" rows="4" units="{bitStringValue(ignLoadUnitLabels, ignLoadUnitIdx)}">
          20
@@ -2628,7 +2628,7 @@
         <constant name="isBoostControlEnabled">"disabled"</constant>
         <constant name="isCylinderCleanupEnabled">"enabled"</constant>
         <constant name="isDoubleSolenoidIdle">"no"</constant>
-        <constant name="isFasterEngineSpinUpEnabled">"disabled"</constant>
+        <constant name="isFasterEngineSpinUpEnabled">"enabled"</constant>
         <constant name="isForcedInduction">"no"</constant>
         <constant name="isIgnitionEnabled">"enabled"</constant>
         <constant name="isInjectionEnabled">"enabled"</constant>
@@ -3305,12 +3305,12 @@
         <constant name="modeledFlowIdle">"no"</constant>
         <constant name="msIoBox0_id">"Off"</constant>
         <constant name="msIoBox0_vss">"Off"</constant>
-        <constant digits="2" name="multisparkDwell" units="ms">2.0</constant>
-        <constant name="multisparkEnable">"no"</constant>
+        <constant digits="2" name="multisparkDwell" units="ms">1.5</constant>
+        <constant name="multisparkEnable">"yes"</constant>
         <constant digits="0" name="multisparkMaxExtraSparkCount" units="count">2</constant>
-        <constant digits="0" name="multisparkMaxRpm" units="rpm">1500</constant>
+        <constant digits="0" name="multisparkMaxRpm" units="rpm">2000</constant>
         <constant digits="0" name="multisparkMaxSparkingAngle" units="deg">30</constant>
-        <constant digits="2" name="multisparkSparkDuration" units="ms">1.0</constant>
+        <constant digits="2" name="multisparkSparkDuration" units="ms">0.8</constant>
         <constant digits="0" name="nitrousActivationRpm" units="rpm">4000</constant>
         <constant name="nitrousControlArmingMethod">"Digital Switch Input"</constant>
         <constant name="nitrousControlEnabled">"disabled"</constant>
@@ -5641,7 +5641,7 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261103" nPages="1" signature="rusEFI maccan-tx-fix.2026.11.09.m74_9.3205755648" version="5.0"/>
+    <versionInfo firmwareInfo="20261103" nPages="1" signature="rusEFI maccan-tx-fix.2026.11.28.m74_9.2069896483" version="5.0"/>
     <bibliography author="rusEFI 20261103" writeDate="date"/>
     <settings/>
     <userComments/>
