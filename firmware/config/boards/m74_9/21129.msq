@@ -3517,9 +3517,9 @@
          755 605 265 140 75 50 45 40
 </constant>
         <constant cols="1" digits="0" name="primeValues" rows="8" units="mg">
-         755
-         605
-         265
+         249
+         212
+         176
          140
          75
          30
