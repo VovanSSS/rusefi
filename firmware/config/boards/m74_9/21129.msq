@@ -2636,7 +2636,7 @@
         <constant name="isPhaseSyncRequiredForIgnition">"no"</constant>
         <constant name="isSdCardEnabled">"disabled"</constant>
         <constant digits="0" name="issFilterReciprocal" units="">2</constant>
-        <constant name="isTuningDetectorEnabled">"no"</constant>
+        <constant name="isTuningDetectorEnabled">"yes"</constant>
         <constant name="isWaveAnalyzerEnabled">"yes"</constant>
         <constant digits="0" name="justATempTest" units="">0</constant>
         <constant name="keepIdleSolenoidWhenStopped">"disabled"</constant>
@@ -3330,7 +3330,7 @@
         <constant digits="0" name="nitrousMinimumVehicleSpeed" units="{bitStringValue(velocityUnitsLabels, useMetricOnInterface)}">0</constant>
         <constant name="nitrousRelayPin">"NONE"</constant>
         <constant name="nitrousRelayPinMode">"default"</constant>
-        <constant digits="1" name="noFuelTrimAfterAccelTime" units="sec">0.0</constant>
+        <constant digits="1" name="noFuelTrimAfterAccelTime" units="sec">0.5</constant>
         <constant digits="1" name="noFuelTrimAfterDfcoTime" units="sec">1.0</constant>
         <constant name="o2heaterPin">"EVAP solenoid control"</constant>
         <constant name="o2heaterPinModeTodO">"default"</constant>
