@@ -2267,18 +2267,18 @@
          140
 </constant>
         <constant cols="5" digits="1" name="ignitionCltCorrTable" rows="5" units="deg">
-         0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0
+         0.0 0.0 0.0 0.0 -5.0
+         0.0 0.0 0.0 0.0 -5.0
+         0.0 0.0 0.0 0.0 -5.0
+         0.0 0.0 0.0 0.0 -5.0
+         0.0 0.0 0.0 0.0 -5.0
 </constant>
         <constant cols="1" digits="0" name="ignitionCltCorrTempBins" rows="5" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">
          -20
-         0
          20
-         40
          60
+         95
+         110
 </constant>
         <constant digits="1" name="ignitionDwellForCrankingMs" units="ms">3.0</constant>
         <constant cols="1" digits="0" name="ignitionIatCorrLoadBins" rows="8" units="{bitStringValue(pressureUnitsLabels, useMetricOnInterface)}">
@@ -2292,14 +2292,14 @@
          140
 </constant>
         <constant cols="8" digits="1" name="ignitionIatCorrTable" rows="8" units="deg">
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+         0.0 0.0 0.0 0.0 0.0 -1.0 -2.0 -3.0
+         0.0 0.0 0.0 0.0 0.0 -1.0 -2.0 -3.0
+         0.0 0.0 0.0 0.0 0.0 -1.0 -2.0 -3.0
+         0.0 0.0 0.0 0.0 0.0 -1.0 -2.0 -3.0
+         0.0 0.0 0.0 0.0 0.0 -1.0 -2.0 -3.0
+         0.0 0.0 0.0 0.0 0.0 -1.0 -2.0 -3.0
+         0.0 0.0 0.0 0.0 0.0 -1.0 -2.0 -3.0
+         0.0 0.0 0.0 0.0 0.0 -1.0 -2.0 -3.0
 </constant>
         <constant cols="1" digits="0" name="ignitionIatCorrTempBins" rows="8" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">
          -40
