@@ -36,12 +36,12 @@
         <constant digits="4" name="afrExpAverageAlpha" units="">1.0</constant>
         <constant name="afrOverrideMode">"None"</constant>
         <constant cols="1" digits="1" name="afterCrankingIACtaperDuration" rows="6" units="cycles">
-         100.0
-         100.0
-         100.0
-         100.0
-         100.0
-         100.0
+         0.0
+         0.0
+         0.0
+         0.0
+         0.0
+         0.0
 </constant>
         <constant cols="1" digits="2" name="afterCrankingIACtaperDurationBins" rows="6" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">
          -40.0
@@ -2027,7 +2027,7 @@
         <constant digits="4" name="idleTimingPid_dFactor" units="">0.0</constant>
         <constant digits="4" name="idleTimingPid_iFactor" units="">0.02</constant>
         <constant digits="0" name="idleTimingPid_maxValue" units="">30</constant>
-        <constant digits="0" name="idleTimingPid_minValue" units="">0</constant>
+        <constant digits="0" name="idleTimingPid_minValue" units="">10</constant>
         <constant digits="0" name="idleTimingPid_offset" units="">0</constant>
         <constant digits="0" name="idleTimingPid_periodMs" units="ms">0</constant>
         <constant digits="4" name="idleTimingPid_pFactor" units="">0.05</constant>
