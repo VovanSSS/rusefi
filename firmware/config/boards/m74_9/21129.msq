@@ -750,13 +750,13 @@
          140.0
 </constant>
         <constant cols="8" digits="2" name="cltIdleCorrTable" rows="16" units="%">
-         38.0 34.0 28.0 23.0 21.0 21.0 22.0 22.0
-         25.9 21.9 15.9 11.0 11.0 9.0 9.0 9.0
-         24.8 20.8 14.8 11.0 11.0 9.0 9.0 9.0
-         26.2 22.2 16.2 11.2 9.2 9.2 11.2 11.2
-         24.1 20.1 14.1 9.1 7.1 7.1 9.1 9.1
-         25.0 21.0 15.0 10.0 8.0 8.0 10.0 10.0
-         28.9 24.9 18.9 13.9 11.9 11.9 11.9 9.9
+         36.0 32.0 26.0 21.0 19.0 19.0 20.0 20.0
+         23.9 19.0 17.0 13.0 13.0 12.0 12.0 12.0
+         22.8 19.0 17.0 13.0 13.0 12.0 12.0 12.0
+         24.2 19.0 17.0 13.0 13.0 12.0 12.0 12.0
+         22.1 19.0 17.0 13.0 13.0 12.0 12.0 12.0
+         23.0 19.0 17.0 13.0 13.0 12.0 12.0 12.0
+         26.9 19.0 17.0 13.0 13.0 12.0 12.0 12.0
          0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
          0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
          0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
@@ -1073,8 +1073,8 @@
         <constant name="engineType">"MINIMAL_PINS"</constant>
         <constant digits="4" name="etb_dFactor" units="">0.062</constant>
         <constant digits="4" name="etb_iFactor" units="">77.367</constant>
-        <constant digits="0" name="etb_iTermMax" units="">60</constant>
-        <constant digits="0" name="etb_iTermMin" units="">-60</constant>
+        <constant digits="0" name="etb_iTermMax" units="">100</constant>
+        <constant digits="0" name="etb_iTermMin" units="">-100</constant>
         <constant digits="0" name="etb_maxValue" units="">100</constant>
         <constant digits="0" name="etb_minValue" units="">-100</constant>
         <constant digits="0" name="etb_offset" units="">0</constant>
@@ -1092,8 +1092,8 @@
          100
 </constant>
         <constant cols="1" digits="2" name="etbBiasValues" rows="8" units="ETB duty cycle bias">
-         -6.0
-         -5.0
+         -18.0
+         -12.0
          0.0
          15.0
          20.0
@@ -1953,7 +1953,7 @@
          110.0
 </constant>
         <constant name="iatSensorPulldown">"no"</constant>
-        <constant digits="4" name="idle_antiwindupFreq" units="x">0.3</constant>
+        <constant digits="4" name="idle_antiwindupFreq" units="x">0.1</constant>
         <constant digits="4" name="idle_derivativeFilterLoss" units="x">0.0</constant>
         <constant digits="0" name="idle_solenoidFrequency" units="Hz">300</constant>
         <constant name="idle_solenoidPin">"NONE"</constant>
@@ -1961,8 +1961,8 @@
         <constant name="idle_stepperDirectionPin">"NONE"</constant>
         <constant name="idle_stepperStepPin">"NONE"</constant>
         <constant cols="1" digits="1" name="idleAdvance" rows="8" units="deg">
-         35.0
-         30.0
+         8.0
+         9.0
          12.0
          12.0
          13.0
@@ -2005,7 +2005,7 @@
         <constant name="idleMode">"Open Loop + Closed Loop"</constant>
         <constant digits="1" name="idleParkNeutralOffset" units="%">0.0</constant>
         <constant digits="1" name="idlePidActivationTime" units="seconds">0.0</constant>
-        <constant digits="0" name="idlePidDeactivationTpsThreshold" units="%">8</constant>
+        <constant digits="0" name="idlePidDeactivationTpsThreshold" units="%">1</constant>
         <constant digits="0" name="idlePidRpmDeadZone" units="RPM">50</constant>
         <constant digits="0" name="idlePidRpmUpperLimit" units="RPM">500</constant>
         <constant name="idlePositionChannel">"NONE"</constant>
@@ -2013,15 +2013,15 @@
         <constant digits="0" name="idlePositionMin" units="mv">0</constant>
         <constant name="idleReturnTargetRamp">"no"</constant>
         <constant digits="1" name="idleReturnTargetRampDuration" units="seconds">5.0</constant>
-        <constant digits="4" name="idleRpmPid_dFactor" units="">0.0</constant>
-        <constant digits="4" name="idleRpmPid_iFactor" units="">1.0E-4</constant>
-        <constant digits="0" name="idlerpmpid_iTermMax" units="">150</constant>
+        <constant digits="4" name="idleRpmPid_dFactor" units="">0.0065</constant>
+        <constant digits="4" name="idleRpmPid_iFactor" units="">0.07</constant>
+        <constant digits="0" name="idlerpmpid_iTermMax" units="">2500</constant>
         <constant digits="0" name="idlerpmpid_iTermMin" units="">0</constant>
-        <constant digits="0" name="idleRpmPid_maxValue" units="">150</constant>
-        <constant digits="0" name="idleRpmPid_minValue" units="">0</constant>
+        <constant digits="0" name="idleRpmPid_maxValue" units="">25</constant>
+        <constant digits="0" name="idleRpmPid_minValue" units="">-25</constant>
         <constant digits="0" name="idleRpmPid_offset" units="">0</constant>
         <constant digits="0" name="idleRpmPid_periodMs" units="ms">0</constant>
-        <constant digits="4" name="idleRpmPid_pFactor" units="">5.0E-4</constant>
+        <constant digits="4" name="idleRpmPid_pFactor" units="">1.0E-4</constant>
         <constant digits="0" name="idleStepperReactionTime" units="ms">3</constant>
         <constant digits="0" name="idleStepperTotalSteps" units="count">200</constant>
         <constant digits="4" name="idleTimingPid_dFactor" units="">0.0</constant>
@@ -3447,7 +3447,7 @@
          90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90
          100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100
 </constant>
-        <constant digits="0" name="pidExtraForLowRpm" units="%">300</constant>
+        <constant digits="0" name="pidExtraForLowRpm" units="%">0</constant>
         <constant cols="1" digits="0" name="postCrankingCLTBins" rows="6" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">
          -20
          0
@@ -4655,10 +4655,10 @@
         <constant name="throttleInletPressureChannel">"NONE"</constant>
         <constant name="throttlePedalPositionAdcChannel">"Pedal position sensor 1 signal PPS1"</constant>
         <constant name="throttlePedalPositionSecondAdcChannel">"Pedal position sensor 2 signal PPS2"</constant>
-        <constant digits="2" name="throttlePedalSecondaryUpVoltage" units="volts">0.35</constant>
-        <constant digits="2" name="throttlePedalSecondaryWOTVoltage" units="volts">2.31</constant>
-        <constant digits="2" name="throttlePedalUpVoltage" units="volts">0.7</constant>
-        <constant digits="2" name="throttlePedalWOTVoltage" units="volts">4.49</constant>
+        <constant digits="2" name="throttlePedalSecondaryUpVoltage" units="volts">0.37</constant>
+        <constant digits="2" name="throttlePedalSecondaryWOTVoltage" units="volts">2.32</constant>
+        <constant digits="2" name="throttlePedalUpVoltage" units="volts">0.73</constant>
+        <constant digits="2" name="throttlePedalWOTVoltage" units="volts">4.54</constant>
         <constant digits="1" name="timing_offset_cylinder1" units="deg">0.0</constant>
         <constant digits="1" name="timing_offset_cylinder10" units="deg">0.0</constant>
         <constant digits="1" name="timing_offset_cylinder11" units="deg">0.0</constant>
@@ -4985,7 +4985,7 @@
         <constant name="useHardSkipInTraction">"no"</constant>
         <constant name="useHbridgesToDriveIdleStepper">"no"</constant>
         <constant name="useIacPidMultTable">"no"</constant>
-        <constant name="useIacTableForCoasting">"disabled"</constant>
+        <constant name="useIacTableForCoasting">"enabled"</constant>
         <constant name="useIdleAdvanceWhileCoasting">"no"</constant>
         <constant name="useIdleTimingPidControl">"yes"</constant>
         <constant name="useInjectorFlowLinearizationTable">"no"</constant>
