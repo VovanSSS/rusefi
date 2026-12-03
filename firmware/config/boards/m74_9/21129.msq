@@ -8,7 +8,7 @@
         <constant name="accelerometerSpiDevice">"Off"</constant>
         <constant digits="1" name="acDelay" units="sec">0.5</constant>
         <constant digits="0" name="acIdleExtraOffset" units="%">0</constant>
-        <constant digits="0" name="acIdleRpmTarget" units="RPM">800</constant>
+        <constant digits="0" name="acIdleRpmTarget" units="RPM">900</constant>
         <constant digits="0" name="acLowRpmLimit" units="RPM">500</constant>
         <constant name="acPressure_hwChannel">"NONE"</constant>
         <constant digits="2" name="acPressure_v1" units="volts">0.0</constant>
@@ -750,13 +750,13 @@
          140.0
 </constant>
         <constant cols="8" digits="2" name="cltIdleCorrTable" rows="16" units="%">
-         36.0 32.0 26.0 21.0 19.0 19.0 20.0 20.0
-         23.9 19.0 17.0 13.0 13.0 12.0 12.0 12.0
-         22.8 19.0 17.0 13.0 13.0 12.0 12.0 12.0
-         24.2 19.0 17.0 13.0 13.0 12.0 12.0 12.0
-         22.1 19.0 17.0 13.0 13.0 12.0 12.0 12.0
-         23.0 19.0 17.0 13.0 13.0 12.0 12.0 12.0
-         26.9 19.0 17.0 13.0 13.0 12.0 12.0 12.0
+         31.0 27.0 21.0 16.0 14.0 14.0 15.0 15.0
+         18.9 14.0 12.0 8.0 8.0 7.0 7.0 7.0
+         17.8 14.0 12.0 8.0 8.0 7.0 7.0 7.0
+         19.2 14.0 12.0 8.0 8.0 7.0 7.0 7.0
+         17.1 14.0 12.0 8.0 8.0 7.0 7.0 7.0
+         18.0 14.0 12.0 8.0 8.0 7.0 7.0 7.0
+         21.9 14.0 12.0 8.0 8.0 7.0 7.0 7.0
          0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
          0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
          0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
@@ -777,11 +777,11 @@
          1060
          1000
          1000
-         800
-         800
-         800
-         800
-         800
+         900
+         900
+         900
+         900
+         900
          900
          1100
 </constant>
@@ -826,7 +826,7 @@
         <constant name="coastingFuelCutRequiresGear">"disabled"</constant>
         <constant digits="0" name="coastingFuelCutRpmHigh" units="rpm">2000</constant>
         <constant digits="0" name="coastingFuelCutRpmLow" units="rpm">1800</constant>
-        <constant digits="0" name="coastingFuelCutTps" units="%">2</constant>
+        <constant digits="0" name="coastingFuelCutTps" units="%">5</constant>
         <constant digits="0" name="coastingFuelCutVssHigh" units="{bitStringValue(velocityUnitsLabels, useMetricOnInterface)}">0</constant>
         <constant digits="0" name="coastingFuelCutVssLow" units="{bitStringValue(velocityUnitsLabels, useMetricOnInterface)}">0</constant>
         <constant name="complexWallModel">"Basic (constants)"</constant>
@@ -993,7 +993,7 @@
         <constant digits="0" name="device_uid3" units="">0</constant>
         <constant digits="1" name="dfcoDelay" units="sec">1.0</constant>
         <constant name="dfcoFuelCutMode">"Overrun"</constant>
-        <constant digits="0" name="dfcoRetardDeg" units="deg">5</constant>
+        <constant digits="0" name="dfcoRetardDeg" units="deg">251</constant>
         <constant digits="1" name="dfcoRetardRampInTime" units="s">1.0</constant>
         <constant name="digitalPotentiometerChipSelect1">"NONE"</constant>
         <constant name="digitalPotentiometerChipSelect2">"NONE"</constant>
@@ -1116,7 +1116,7 @@
         <constant digits="0" name="etbJamDetectThreshold" units="%">10</constant>
         <constant digits="2" name="etbJamTimeout" units="sec">0.0</constant>
         <constant digits="0" name="etbMaximumPosition" units="%">98</constant>
-        <constant digits="1" name="etbMinimumPosition" units="%">0.5</constant>
+        <constant digits="1" name="etbMinimumPosition" units="%">2.1</constant>
         <constant digits="0" name="etbNeutralPosition" units="%">0</constant>
         <constant digits="0" name="etbRevLimitRange" units="rpm">250</constant>
         <constant digits="0" name="etbRevLimitStart" units="rpm">0</constant>
@@ -1811,15 +1811,15 @@
         <constant name="i2c4_sclPin">"NONE"</constant>
         <constant name="i2c4_sdaPin">"NONE"</constant>
         <constant name="i2c4_speed">"Standart mode 100K"</constant>
-        <constant digits="1" name="iacByTpsDecayTime" units="seconds">0.3</constant>
-        <constant digits="1" name="iacByTpsHoldTime" units="seconds">0.0</constant>
-        <constant digits="0" name="iacByTpsTaper" units="percent">1</constant>
+        <constant digits="1" name="iacByTpsDecayTime" units="seconds">0.7</constant>
+        <constant digits="1" name="iacByTpsHoldTime" units="seconds">0.2</constant>
+        <constant digits="0" name="iacByTpsTaper" units="percent">20</constant>
         <constant cols="1" digits="1" name="iacCoasting" rows="16" units="%">
-         6.0
-         5.0
-         3.5
-         3.0
-         3.5
+         100.0
+         100.0
+         100.0
+         100.0
+         100.0
          3.0
          0.0
          0.0
@@ -1851,34 +1851,34 @@
          8000
 </constant>
         <constant cols="1" digits="2" name="iacPidMultLoadBins" rows="8" units="Load">
-         0.0
-         0.0
-         0.0
-         0.0
-         0.0
-         0.0
-         0.0
-         0.0
+         20.0
+         30.0
+         35.0
+         40.0
+         50.0
+         60.0
+         80.0
+         100.0
 </constant>
         <constant cols="1" digits="0" name="iacPidMultRpmBins" rows="8" units="RPM">
-         0
-         0
-         0
-         0
-         0
-         0
-         0
-         0
+         600
+         800
+         900
+         1000
+         1200
+         1400
+         1600
+         2000
 </constant>
         <constant cols="8" digits="2" name="iacPidMultTable" rows="8" units="%">
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
-         0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+         1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0
+         1.0 1.0 1.0 1.0 1.0 1.0 1.0 0.65
+         1.0 1.0 1.0 1.0 1.0 0.65 0.65 1.0
+         1.0 1.0 1.0 1.0 1.0 0.65 0.65 1.0
+         1.0 1.0 1.0 0.65 0.65 1.0 1.0 1.0
+         1.0 1.0 0.65 0.65 1.0 1.0 1.0 1.0
+         1.0 0.65 1.0 1.0 1.0 1.0 1.0 1.0
+         0.65 1.0 1.0 1.0 1.0 1.0 1.0 1.0
 </constant>
         <constant name="iat_adcChannel">"IAT intake sensor signal"</constant>
         <constant digits="1" name="iat_bias_resistor" units="Ohm">1500.0</constant>
@@ -1962,11 +1962,11 @@
         <constant name="idle_stepperStepPin">"NONE"</constant>
         <constant cols="1" digits="1" name="idleAdvance" rows="8" units="deg">
          8.0
-         9.0
-         12.0
-         12.0
-         13.0
-         14.0
+         45.0
+         45.0
+         20.0
+         7.0
+         6.0
          19.0
          18.0
 </constant>
@@ -1981,47 +1981,47 @@
          2000
 </constant>
         <constant cols="1" digits="2" name="idleFlowEstimateFlow" rows="8" units="kg/h">
-         6
-         9
-         12
-         16
-         22
-         30
-         40
-         48
+         6.0
+         9.0
+         12.0
+         16.0
+         22.0
+         30.0
+         40.0
+         48.0
 </constant>
         <constant cols="1" digits="1" name="idleFlowEstimatePosition" rows="8" units="%">
-         0
-         6
-         10
-         15
-         20
-         30
-         50
-         100
+         0.0
+         6.0
+         10.0
+         15.0
+         20.0
+         30.0
+         50.0
+         100.0
 </constant>
         <constant name="idleIncrementalPidCic">"no"</constant>
         <constant digits="1" name="idleMaximumAirmass" units="mg">500.0</constant>
         <constant name="idleMode">"Open Loop + Closed Loop"</constant>
         <constant digits="1" name="idleParkNeutralOffset" units="%">0.0</constant>
         <constant digits="1" name="idlePidActivationTime" units="seconds">0.0</constant>
-        <constant digits="0" name="idlePidDeactivationTpsThreshold" units="%">3</constant>
-        <constant digits="0" name="idlePidRpmDeadZone" units="RPM">20</constant>
-        <constant digits="0" name="idlePidRpmUpperLimit" units="RPM">700</constant>
+        <constant digits="0" name="idlePidDeactivationTpsThreshold" units="%">2</constant>
+        <constant digits="0" name="idlePidRpmDeadZone" units="RPM">100</constant>
+        <constant digits="0" name="idlePidRpmUpperLimit" units="RPM">300</constant>
         <constant name="idlePositionChannel">"NONE"</constant>
         <constant digits="0" name="idlePositionMax" units="mv">5000</constant>
         <constant digits="0" name="idlePositionMin" units="mv">0</constant>
         <constant name="idleReturnTargetRamp">"yes"</constant>
-        <constant digits="1" name="idleReturnTargetRampDuration" units="seconds">0.3</constant>
+        <constant digits="1" name="idleReturnTargetRampDuration" units="seconds">0.5</constant>
         <constant digits="4" name="idleRpmPid_dFactor" units="">0.0</constant>
-        <constant digits="4" name="idleRpmPid_iFactor" units="">0.005</constant>
-        <constant digits="0" name="idlerpmpid_iTermMax" units="">8</constant>
-        <constant digits="0" name="idlerpmpid_iTermMin" units="">-8</constant>
-        <constant digits="0" name="idleRpmPid_maxValue" units="">3</constant>
-        <constant digits="0" name="idleRpmPid_minValue" units="">-3</constant>
+        <constant digits="4" name="idleRpmPid_iFactor" units="">0.009</constant>
+        <constant digits="0" name="idlerpmpid_iTermMax" units="">20</constant>
+        <constant digits="0" name="idlerpmpid_iTermMin" units="">-20</constant>
+        <constant digits="0" name="idleRpmPid_maxValue" units="">6</constant>
+        <constant digits="0" name="idleRpmPid_minValue" units="">-4</constant>
         <constant digits="0" name="idleRpmPid_offset" units="">0</constant>
         <constant digits="0" name="idleRpmPid_periodMs" units="ms">0</constant>
-        <constant digits="4" name="idleRpmPid_pFactor" units="">0.003</constant>
+        <constant digits="4" name="idleRpmPid_pFactor" units="">0.001</constant>
         <constant digits="0" name="idleStepperReactionTime" units="ms">3</constant>
         <constant digits="0" name="idleStepperTotalSteps" units="count">200</constant>
         <constant digits="4" name="idleTimingPid_dFactor" units="">2.0E-4</constant>
@@ -3447,7 +3447,7 @@
          90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90 90
          100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100 100
 </constant>
-        <constant digits="0" name="pidExtraForLowRpm" units="%">10</constant>
+        <constant digits="0" name="pidExtraForLowRpm" units="%">1500</constant>
         <constant cols="1" digits="0" name="postCrankingCLTBins" rows="6" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">
          -20
          0
@@ -4984,10 +4984,10 @@
         <constant name="useFordRedundantTps">"no"</constant>
         <constant name="useHardSkipInTraction">"no"</constant>
         <constant name="useHbridgesToDriveIdleStepper">"no"</constant>
-        <constant name="useIacPidMultTable">"no"</constant>
+        <constant name="useIacPidMultTable">"yes"</constant>
         <constant name="useIacTableForCoasting">"enabled"</constant>
         <constant name="useIdleAdvanceWhileCoasting">"no"</constant>
-        <constant name="useIdleTimingPidControl">"yes"</constant>
+        <constant name="useIdleTimingPidControl">"no"</constant>
         <constant name="useInjectorFlowLinearizationTable">"no"</constant>
         <constant name="useLambdaOnInterface">"AFR"</constant>
         <constant name="useLinearCltSensor">"no"</constant>
