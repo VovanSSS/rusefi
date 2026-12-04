@@ -412,7 +412,7 @@ percent_t EtbController2::getThrottleTrim(float rpm, percent_t targetPosition) c
 }
 
 expected<percent_t> EtbController::getOpenLoop(percent_t target) {
-	if (config->etbUseStockRegulator) { etbFeedForward = 0; return etbFeedForward; }
+	if (config->etbUseStockRegulator && isEtbMode()) { etbFeedForward = 0; return etbFeedForward; }
 
 	// Don't apply open loop for idle valve, only real ETB or wastegate
 	switch(m_function){
@@ -541,7 +541,7 @@ expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t obs
 		float dt = m_cycleTimer.getElapsedSecondsAndReset(getTimeNowNt());
 		m_lastPidDtMs = dt * 1000.0f;
 
-		if (config->etbUseStockRegulator) {
+		if (config->etbUseStockRegulator && isEtbMode()) {
 			// getOutput() returns duty already scaled (stock 1.0 -> 64% rusEFI duty), so the
 			// stock 125% overdrive maps to 80% duty. setOutput() then applies
 			// ETB_PERCENT_TO_DUTY (0.01f * x, clamped ±0.9), i.e. 0.01 * 80 = 0.8, which is
