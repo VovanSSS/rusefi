@@ -44,7 +44,7 @@ void isolateIntegral() {
 	setFlatUbatGain();
 }
 
-// Keep only the I2 (one-sided accumulator) term; zero P / I / D / FF.
+// Keep only the I2 (error-integrating accumulator) term; zero P / I / D / FF.
 void isolateI2() {
 	for (auto& v : config->etbStockPValues) v = 0.0f;
 	for (auto& v : config->etbStockIValues) v = 0.0f;
@@ -86,14 +86,15 @@ TEST(EtbStockRegulator, FeedForwardErrorIndexedAndZeroAtSteadyState) {
 	EtbStockRegulator steady;
 	EXPECT_NEAR(0.0f, steady.getOutput(0, 0, 0, 14), 1e-6f);
 
-	// Opening error e = +2: FF1(2) = -0.1875, FF2(2) = -0.15625 -> FF = -0.34375
-	// -> output +22% duty.
+	// Opening error e = +2, with target == reference == 0 so the FF-scale column
+	// (target - reference) is 0 -> scale = 1.0: FF1(2) = -0.1875, FF2(2) = -0.15625
+	// -> FF = -0.34375 -> output +22% duty.
 	EtbStockRegulator opening;
-	EXPECT_NEAR(22.0f, opening.getOutput(2, 0, 0, 14), 0.01f);
+	EXPECT_NEAR(22.0f, opening.getOutput(0, -2, 0, 14), 0.01f);
 
 	// Closing error e = -2: FF = +0.34375 -> output -22% duty.
 	EtbStockRegulator closing;
-	EXPECT_NEAR(-22.0f, closing.getOutput(-2, 0, 0, 14), 0.01f);
+	EXPECT_NEAR(-22.0f, closing.getOutput(0, 2, 0, 14), 0.01f);
 }
 
 // I is a first-order LPF of curve(target - reference) with gain 0.60. With
@@ -122,31 +123,29 @@ TEST(EtbStockRegulator, IntegralLowPassFilterConverges) {
 	EXPECT_NEAR(10.0f, out, 0.01f);
 }
 
-// I2 is a one-sided accumulator clamped to [etbStockI2LimitMin, etbStockI2LimitMax]
-// = [-0.15625, 0]. It can only wind negative (and never positive), and clamps at
-// -0.15625 when the blade sits below the reference (r - actual > 0).
-TEST(EtbStockRegulator, I2OneSidedAccumulatorNeverPositiveAndClamps) {
+// I2 integrates the ERROR (previous target - actual), NOT the redundancy split, and
+// is clamped symmetrically to [etbStockI2LimitMin, etbStockI2LimitMax] = [-0.3125, +0.3125].
+TEST(EtbStockRegulator, I2IntegratesErrorWithSymmetricClamp) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
 	setDefaultEtbStockParameters();
 	isolateI2();
 
-	// r - actual = +1.0 (exact I2 bin, blade below reference): the curve is
-	// -0.002686 per step, so the accumulator winds negative and clamps at
-	// etbStockI2LimitMin = -0.15625 -> output -(-0.15625) * 64 = +10.0.
+	// Blade below target (target=11, actual=10): I2in = C(11 - 10) = C(1.0) = -0.002686
+	// per step -> winds negative -> clamps at etbStockI2LimitMin = -0.3125 -> output +20.
 	EtbStockRegulator opening;
 	float out = 0;
-	for (int i = 0; i < 100; i++) {
-		out = opening.getOutput(10, 9, 10, 14);
+	for (int i = 0; i < 200; i++) {
+		out = opening.getOutput(11, 10, 10, 14);
 	}
-	EXPECT_NEAR(10.0f, out, 0.001f);
+	EXPECT_NEAR(20.0f, out, 0.001f);
 
-	// Opposite drift (r - actual = -1.0): curve is +0.002686, which the max
-	// clamp (0) rejects, so the accumulator never becomes positive.
+	// Blade above target (target=9, actual=10): I2in = C(9 - 10) = C(-1.0) = +0.002686
+	// -> winds positive -> clamps at +0.3125 -> output -20.
 	EtbStockRegulator closing;
-	for (int i = 0; i < 100; i++) {
-		out = closing.getOutput(10, 11, 10, 14);
+	for (int i = 0; i < 200; i++) {
+		out = closing.getOutput(9, 10, 10, 14);
 	}
-	EXPECT_NEAR(0.0f, out, 1e-6f);
+	EXPECT_NEAR(-20.0f, out, 0.001f);
 }
 
 // For a saturated input the magnitude is capped by the duty clamp at

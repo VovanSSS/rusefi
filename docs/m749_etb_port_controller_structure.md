@@ -1,6 +1,8 @@
 # M74.9 → rusEFI: Faithful port of the stock ETB position controller `FUN_08021920` (design)
 
-**Status:** design only — no code has been changed.
+**Status:** implemented and corrected (2026-12-04). The stock `FUN_08021920` port is
+wired into `EtbController` and matches the disassembly-verified behavior; the target
+slew-rate limiter `0x149`/`0x14a` remains TODO (see §3.3 and §5.3).
 **Supersedes:** `docs/m749_etb_port_ff_design.md` (piecemeal error-indexed FF) and
 `docs/m749_etb_port_i2_design.md` (piecemeal I2). This document reproduces the
 **whole** stock regulator structure in one place.
@@ -28,8 +30,9 @@ Notation:
 | symbol | meaning | unit |
 |---|---|---|
 | `t` | target position | % |
-| `a` | actual (measured) position | % |
-| `r` | **опора** — reference-position *state* (RAM `0x20001C90`) | % |
+| `a` | actual position = redundant consensus `0.5·(ch1+ch2)` (RAM `0x20003CEA`) | % |
+| `r` | **опора** — reference position = the SAME consensus, separate writer (RAM `0x20001C90`) | % |
+| `ref2` | previous-cycle target `B` (RAM `0x20001CBC`) | % |
 | `e = t − a` | error | % |
 | `prev_e` | previous-cycle error (state, RAM `0x20000D30` predecessor) | % |
 | `Δe = e − prev_e` | change of error | % |
@@ -45,13 +48,13 @@ All term outputs are **dimensionless Q13 values** in the **stock sign convention
 P    = C_0x141(Δe)                                  # "damping"; axis Δe (12 pts)
 Iin  = C_0x139(t − r)                               # axis (t − r) (16 pts)
 I    = i_prev + K_0x13a · (Iin − i_prev)            # 1st-order LPF, K = 0x13a = 0.60
-I2in = C_0x13e(r − a)                               # axis (r − a) (12 pts)
+I2in = C_0x13e(ref2 − a)                            # axis (ref2 − a) = previous-target error (12 pts)
 I2cl = C_0x13f(a − r)                               # axis (a − r) (12 pts, all 1.0)
 I2   = clamp( i2_prev + I2in · I2cl ,  min=0x140[0], max=0x140[1] )
-     = clamp( i2_prev + I2in · I2cl ,  min=0,        max=−0.156 )   # one-sided (closing only)
-D    = C_0x142(r − a) · C_0x143(a − r)               # positional term, NOT a derivative; all-zero → disabled
-FF   = ( C_0x13b(e) + C_0x13d(e) ) · S_0x13c(sign(e), a)
-                                                   # FF1 error ±10%, FF2 error ±1%, FF-scale 2×16 (sign × position)
+     = clamp( i2_prev + I2in · I2cl ,  min=−0.3125,  max=+0.3125 )   # symmetric
+D    = C_0x142(ref2 − a) · C_0x143(a − r)             # positional term, NOT a derivative; all-zero → disabled
+FF   = ( C_0x13b(e) + C_0x13d(e) ) · S_0x13c(sign(e), t − r)
+                                                   # FF1 error ±10%, FF2 error ±1%, FF-scale 2×16 (sign × (target−consensus))
 
 Σ       = P + I + I2 + D + FF
 Σ_clamp = clamp( Σ , −0x3200/8192 , +0x3200/8192 )   # = ±1.5625
@@ -73,17 +76,18 @@ rusEFI_duty_percent = −out · 100                        # negate (positive=cl
 2. **"I" is a first-order LPF, not a pure integrator.** `y = y_prev + 0.60·(x − y_prev)`.
    It is *bounded by its own input curve* `0x139` (output range ±0.375), so it cannot
    wind up arbitrarily — there is no explicit I clamp.
-3. **"I2" is a weak second integrator, closing-only.** Its accumulator is clamped to
-   `[min=0, max=−0.156]` (`0x140` raw `[0, −1280]`): it can only accumulate *negative*
-   (closing) contributions. The per-step input is `C_0x13e(r−a) · C_0x13f(a−r)`; the
-   clamp `0x13f` is all 1.0 in this calibration (effectively disabled).
+3. **"I2" is a weak second integrator of error.** Its input axis is `ref2 − actual`
+   (previous-cycle target − actual), and its accumulator is clamped symmetrically to
+   `±0.3125` (`0x140` raw 32-bit `[−1280<<16, +1280<<16]`, contribution `>>15` = ±2560 Q13).
+   The per-step input is `C_0x13e(ref2−a) · C_0x13f(a−r)`; the clamp `0x13f` is all 1.0
+   in this calibration (effectively disabled).
 4. **"D" is a positional term, not a derivative.** Despite the label, it is
-   `C_0x142(r−a) · C_0x143(a−r)` — two position-indexed curves multiplied. All `0x142`
+   `C_0x142(ref2−a) · C_0x143(a−r)` — two position-indexed curves multiplied. All `0x142`
    data is zero in this calibration, so it is disabled; the structure is kept.
 5. **FF is error-indexed and sign-scaled.** `FF = (FF1 + FF2) · FF-scale`. `FF1` covers
    `error ±10 %`, `FF2` covers `error ±1 %` (fine part). `FF-scale` (`0x13c`) is a
-   **2×16 table**: row = sign of error, column = position (shares the `0x139` axis).
-   The two rows differ only at cols 4–5 (near zero position).
+   **2×16 table**: row = sign of error, column = `t − r` (target − consensus, the I-input
+   axis `0x139`). The two rows differ only at cols 4–5.
 6. **Ubat compensation is a nonlinear output gain** (`0x145`), applied *after* the sum
    clamp, before the duty magnitude clamp.
 7. **Duty magnitude clamp** `[0x49f, 0x49e] = [0.047, 1.25]` preserves sign and enforces
@@ -92,11 +96,12 @@ rusEFI_duty_percent = −out · 100                        # negate (positive=cl
 ### 1.3 The "опора" state
 
 `r` (RAM `0x20001C90`, "reference/opora") is a **memoryless redundant-position
-consensus**, NOT a filtered state. Three terms are measured relative to it:
+consensus**, NOT a filtered state. Two terms are measured relative to it:
 
 - I-input axis: `t − r`
-- I2 axis: `r − a`
 - I2-clamp / D-scale axis: `a − r`  (= `−(r − a)`)
+
+(The I2/D *curves* `0x13e`/`0x142` are indexed by `ref2 − actual`, not `r − actual` — §1.1.)
 
 > ✅ **Resolved 2026-12-04 (disasm).** `FUN_08021920` only READS `r`; it is WRITTEN by
 > `FUN_0808a1b0` (init) and `FUN_0808a5a4` / `FUN_08020420` (runtime). The law is a
@@ -110,6 +115,12 @@ consensus**, NOT a filtered state. Three terms are measured relative to it:
 > offsets). Init = the same law fed with calibration centers `0x1d3…0x1d8`. `0x3200 =
 > 12800` = full scale in controller units. In rusEFI this maps to the redundant TPS
 > consensus `0.5·(tps1 + tps2)` (already available), recomputed each cycle.
+
+> ✅ **Note (2026-12-04, disasm).** `actual` is ALSO the redundant consensus
+> `0.5·(ch1 + ch2)` (RAM `0x20003CEA`, written by `FUN_08021004`), **not** the primary
+> sensor — so `r` and `a` are the same value to stock resolution; in rusEFI both map to
+> `Sensor::get(Tps1)`. The "slowly-moving learned hold" mentioned elsewhere is a
+> *different* one-shot autozero latch (RAM `0x20001C16`/`0x20001C18`), not the опора.
 
 ---
 
@@ -129,11 +140,11 @@ rusEFI's current ETB regulator is:
 |---|---|---|
 | P by Δe (`0x141`) | `etb.pFactor · error` (proportional, not damping) | **P-by-Δe** (damping curve) — the entire input axis is different |
 | I as LPF (`0x139`+`0x13a`) | `iTerm += iFactor·dt·error` (pure integrator) | **I-as-LPF** with a *curve* input `C_0x139(t−r)`, not error |
-| I2 (`0x13e`/`0x13f`/`0x140`) | none (single integrator) | **one-sided second integrator** |
+| I2 (`0x13e`/`0x13f`/`0x140`) | none (single integrator) | **second integrator on `ref2−a`, symmetric clamp ±0.3125** |
 | D (`0x142`×`0x143`) | `etb.dFactor·(error−prev)/dt` (real derivative) | stock "D" is positional & disabled — replace semantics |
-| FF (`0x13b`+`0x13d`, `0x13c`) | `etbBiasValues` (target-indexed) | **error-indexed FF** + **sign×position scale** |
+| FF (`0x13b`+`0x13d`, `0x13c`) | `etbBiasValues` (target-indexed) | **error-indexed FF** + **sign×(target−consensus) scale** |
 | Ubat out-gain (`0x145`) | crude `14/V` ratio in `TwoPinDcMotor::set` (linear) | **nonlinear Ubat gain curve** at the regulator output |
-| опора (`r`) state | none (bias is a curve, not a state) | **reference state** field |
+| опора (`r`) + `ref2` | none (bias is a curve, not a state) | **`ref2` = previous-target state** (`r` is memoryless consensus — no field) |
 | duty clamps (`0x49e`/`0x49f`) | `etb.maxValue/minValue` + `ETB_DUTY_LIMIT 0.9` | **magnitude clamp [0.047, 1.25]** with overdrive to 125 % |
 
 Also missing: the **sign convention** is opposite. Stock signed duty is *positive = close*;
@@ -168,10 +179,10 @@ public:
 
 private:
     // state (stock RAM analogues)
-    float m_reference  = 0;    // "опора" (0x20001C90), %
+    float m_ref2       = 0;    // ref2 = previous-cycle target B (0x20001CBC), %
     float m_prevError  = 0;    // previous error (for Δe), %
     float m_iState     = 0;    // I first-order LPF state
-    float m_i2Accum    = 0;    // I2 one-sided accumulator, ∈ [min, 0]
+    float m_i2Accum    = 0;    // I2 accumulator, ∈ [-0.3125, +0.3125]
 };
 ```
 
@@ -182,13 +193,14 @@ each cycle `r = clamp((ch1 + ch2)/2, 0, 0x3200)`, each channel a gain-corrected 
 (gain `0x135`/`0x136`, rest offsets). No LPF, no time constant, no rate limiter.
 
 rusEFI mapping:
-- `m_reference = 0.5f · (tps1 + tps2)` — the redundant TPS consensus, recomputed each
-  cycle (NOT stored/filtered). The stock's per-channel gain/rest-offset (`0x135`/`0x136`,
-  live rest) is what rusEFI's existing TPS autozero/linearization already provides, so
-  **no new config fields are needed**.
+- `actual = Sensor::get(Tps1)` — the redundant TPS consensus (NOT `Tps1Primary`).
+- `r = Sensor::get(Tps1)` — the SAME consensus, recomputed each cycle (NOT stored/filtered).
+  The stock's per-channel gain/rest-offset (`0x135`/`0x136`, live rest) is what rusEFI's
+  existing TPS autozero/linearization already provides, so **no new config fields are needed**.
+- `ref2 = m_ref2` — previous-cycle target `B` (RAM `0x20001CBC`); the I2/D axis input
+  (`ref2 − actual`). The slew-rate limiter (`0x149`/`0x14a`) is NOT yet ported, so
+  `ref2` is the raw previous target.
 - Drop the earlier `etbStockReferenceInit` / `etbStockReferenceTau` LPF proposal.
-- `actual` (primary TPS) and `r` (consensus) differ by `0.5·(tps2 − tps1)`, so the I2
-  term (`r − a`) becomes a small redundancy signal — faithful to stock.
 
 ### 3.3 Tables vs scalars — exact config field names, sizes, units, defaults
 
@@ -199,8 +211,8 @@ rusEFI idiom: paired `bins[]` + `values[]` arrays, interpolated with the existin
 
 Shared axes (matches the stock's shared axis descriptors, `m749_etb_port_position_controller.md` §1.6/§1.10/§1.11):
 
-- `etbStockIBins` (16) is also the **column axis** of the FF-scale table.
-- `etbStockI2Bins` (12, axis `r−a`) is also the axis of the D curve `0x142`.
+- `etbStockIBins` (16, axis `t−r`) is also the **column axis** of the FF-scale table.
+- `etbStockI2Bins` (12, axis `ref2−a`) is also the axis of the D curve `0x142`.
 - `etbStockI2ClampBins` (12, axis `a−r`) is also the axis of the D-scale `0x143`.
 
 | rusEFI field (in `engine_configuration_s`) | size | unit (bins / data) | stock source | stock default |
@@ -215,15 +227,15 @@ Shared axes (matches the stock's shared axis descriptors, `m749_etb_port_positio
 | `etbStockFf1Values` | 10 | dimensionless Q13 | `0x13b` data | +1.015625, +0.5859375, +0.46875, +0.234375, +0.1171875, −0.1171875, −0.234375, −0.46875, −0.5859375, −0.9375 |
 | `etbStockFf2Bins` | 4 | % | `0x13d` axis (e ±1 %) | −1.0, −0.0625, +0.0625, +1.0 |
 | `etbStockFf2Values` | 4 | dimensionless Q13 | `0x13d` data | +0.15625, +0.0234375, −0.0234375, −0.15625 |
-| `etbStockFfScaleNeg` | 16 | dimensionless Q13 | `0x13c` row 0 (e<0) | 1.19995×4, 1.0×7, 0.94995, 0.89734, 0.80005 (see note) |
-| `etbStockFfScalePos` | 16 | dimensionless Q13 | `0x13c` row 1 (e≥0) | 1.19995×4, 1.09998, 1.05005, 1.0×5, 0.94995, 0.89734, 0.80005 |
-| `etbStockI2Bins` | 12 | % | `0x13e` axis (r−a) | −3.0, −2.0, −1.0, −0.4375, −0.125, −0.0625, +0.0625, +0.125, +0.4375, +1.0, +2.0, +3.0 |
+| `etbStockFfScaleNeg` | 16 | dimensionless Q13 | `0x13c` row 0 (e<0) | 1.19995×4, 1.0×9, 0.94995, 0.89734, 0.80005 (see note) |
+| `etbStockFfScalePos` | 16 | dimensionless Q13 | `0x13c` row 1 (e≥0) | 1.19995×4, 1.09998, 1.05005, 1.0×7, 0.94995, 0.89734, 0.80005 |
+| `etbStockI2Bins` | 12 | % | `0x13e` axis (ref2−a) | −3.0, −2.0, −1.0, −0.4375, −0.125, −0.0625, +0.0625, +0.125, +0.4375, +1.0, +2.0, +3.0 |
 | `etbStockI2Values` | 12 | dimensionless Q13 | `0x13e` data | +0.000488, +0.002686, +0.002686, +0.003174, +0.001343, +0.000610, −0.000610, −0.001343, −0.003174, −0.002686, −0.002686, −0.000488 |
 | `etbStockI2ClampBins` | 12 | % | `0x13f` axis (a−r) | −1.5, −1.0, −0.5, −0.25, −0.125, −0.0625, +0.0625, +0.125, +0.25, +0.5, +1.0, +1.5 |
 | `etbStockI2ClampValues` | 12 | dimensionless Q13 | `0x13f` data | all 1.0 |
-| `etbStockI2LimitMin` | scalar | dimensionless | `0x140[1]` | −0.15625 |
-| `etbStockI2LimitMax` | scalar | dimensionless | `0x140[0]` | 0.0 |
-| `etbStockDBins` | 12 | % | `0x142` axis (r−a) | shares `etbStockI2Bins` |
+| `etbStockI2LimitMin` | scalar | dimensionless | `0x140[0]` | −0.3125 |
+| `etbStockI2LimitMax` | scalar | dimensionless | `0x140[1]` | +0.3125 |
+| `etbStockDBins` | 12 | % | `0x142` axis (ref2−a) | shares `etbStockI2Bins` |
 | `etbStockDValues` | 12 | dimensionless Q13 | `0x142` data | all 0.0 |
 | `etbStockDScaleBins` | 12 | % | `0x143` axis (a−r) | shares `etbStockI2ClampBins` |
 | `etbStockDScaleValues` | 12 | dimensionless Q13 | `0x143` data | 0.5, 0.69995×10, 0.5 |
@@ -233,10 +245,11 @@ Shared axes (matches the stock's shared axis descriptors, `m749_etb_port_positio
 | `etbStockDutyMin` | scalar | dimensionless | `0x49f` magnitude | 0.046875 |
 | *(none)* | — | — | опора = live TPS consensus, memoryless (§3.2) | — |
 
-**FF-scale note:** `0x13c` row 0 = `[9830, 9830, 9830, 9830, 8192, 8192, 8192, 8192,
-8192, 8192, 8192, 8192, 7782, 7351, 6554]` → Q13 `[1.19995, 1.19995, 1.19995, 1.19995,
-1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.94995, 0.89734, 0.80005]`. Row 1 differs only
-at cols 4–5 (`9011=1.09998`, `8602=1.05005`). Use these exact values.
+**FF-scale note:** `0x13c` row 0 (err<0) = `[9830, 9830, 9830, 9830, 8192, 8192, 8192,
+8192, 8192, 8192, 8192, 8192, 8192, 7782, 7351, 6554]` → Q13 `[1.19995, 1.19995, 1.19995,
+1.19995, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.94995, 0.89734, 0.80005]`.
+Row 1 (err≥0) differs only at cols 4–5 (`9011=1.09998`, `8602=1.05005`). Use these exact
+values.
 
 > Because the two `0x49e`/`0x49f` array elements are symmetric in this calibration
 > (`±1.25`, `±0.047`), they are collapsed to single magnitude scalars. If a future
@@ -285,8 +298,8 @@ rusEFI percent duty):
 return -out * 100.0f;   // positive=close → positive=open; dimensionless → % duty
 ```
 
-All internal curves/axes keep the stock sign (`e = t − a`, `r − a`, `t − r`) untouched,
-so no curve or axis is re-binned or flipped. Only this single `−` converts convention.
+All internal curves/axes keep the stock sign (`e = t − a`, `ref2 − a`, `a − r`, `t − r`)
+untouched, so no curve or axis is re-binned or flipped. Only this single `−` converts convention.
 
 ### 3.6 `getClosedLoop` / `getOpenLoop` / `setOutput` changes
 
@@ -333,6 +346,9 @@ float EtbStockRegulator::getOutput(percent_t t, percent_t a, float ub) {
     float de = e - m_prevError;
     m_prevError = e;
 
+    // ref2 = previous-cycle target (slew-limiter 0x149/0x14a NOT yet ported → raw target)
+    float ref2 = m_ref2;
+
     // P (damping) by Δe
     float P = interpolate2d(de, cfg->etbStockPBins, cfg->etbStockPValues);
 
@@ -341,22 +357,24 @@ float EtbStockRegulator::getOutput(percent_t t, percent_t a, float ub) {
     m_iState += cfg->etbStockIFilterGain * (iIn - m_iState);
     float I = m_iState;
 
-    // I2: one-sided integrator, closing-only
-    float i2in = interpolate2d(r - a, cfg->etbStockI2Bins, cfg->etbStockI2Values);
+    // I2: symmetric second integrator over previous-target error
+    float i2in = interpolate2d(ref2 - a, cfg->etbStockI2Bins, cfg->etbStockI2Values);
     float i2cl = interpolate2d(a - r, cfg->etbStockI2ClampBins, cfg->etbStockI2ClampValues);
     m_i2Accum = clampF(cfg->etbStockI2LimitMin, m_i2Accum + i2in * i2cl, cfg->etbStockI2LimitMax);
     float I2 = m_i2Accum;
 
     // D (positional, disabled in this calib)
-    float D = interpolate2d(r - a, cfg->etbStockDBins, cfg->etbStockDValues)
+    float D = interpolate2d(ref2 - a, cfg->etbStockDBins, cfg->etbStockDValues)
             * interpolate2d(a - r, cfg->etbStockDScaleBins, cfg->etbStockDScaleValues);
 
-    // FF: (FF1(e) + FF2(e)) * FF-scale(sign(e), a)
+    // FF: (FF1(e) + FF2(e)) * FF-scale(sign(e), t − r)
     float ff = interpolate2d(e, cfg->etbStockFf1Bins, cfg->etbStockFf1Values)
              + interpolate2d(e, cfg->etbStockFf2Bins, cfg->etbStockFf2Values);
     const float* scaleRow = (e >= 0) ? cfg->etbStockFfScalePos : cfg->etbStockFfScaleNeg;
-    ff *= interpolate2d(a, cfg->etbStockIBins, scaleRow);
+    ff *= interpolate2d(t - r, cfg->etbStockIBins, scaleRow);
     float FF = ff;
+
+    m_ref2 = t;   // latch current target as next cycle's ref2
 
     // sum + clamps + Ubat gain + sign flip + % scale
     float sum = clampF(-1.5625f, P + I + I2 + D + FF, 1.5625f);
@@ -366,10 +384,11 @@ float EtbStockRegulator::getOutput(percent_t t, percent_t a, float ub) {
 }
 
 void EtbStockRegulator::reset(const char* /*reason*/) {
-    // m_reference is memoryless (recomputed from tps1/tps2), nothing to reset.
+    // reference (r) is memoryless (recomputed from tps1/tps2) — no state to reset.
     m_prevError = 0;
     m_iState    = 0;
     m_i2Accum   = 0;
+    m_ref2      = 0;
 }
 ```
 
@@ -422,6 +441,7 @@ float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2Bins; ...
 float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2Values; ...
 float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2ClampBins; ...
 float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2ClampValues; ...
+// I2 accumulator clamp: symmetric ±0.3125 (Q13)
 float etbStockI2LimitMin; ...
 float etbStockI2LimitMax; ...
 float[ETB_STOCK_I2_CURVE_SIZE] etbStockDBins; ...
@@ -480,11 +500,13 @@ touched in `electronic_throttle.cpp`/`.h`.
    ±10 %, ±1 %.
 3. **I LPF:** step `t−r`, assert `I` converges to `C_0x139(x)` with the expected
    `0.60` exponential rate and does not overshoot.
-4. **I2 one-sided:** assert the accumulator never goes positive and saturates at
-   `−0.15625` under sustained closing; assert it returns toward 0 when `r < a`.
+4. **I2 symmetric:** assert the accumulator saturates at `+0.3125` under sustained
+   opening and `−0.3125` under sustained closing; assert it returns toward 0 when the
+   error `ref2 − a` reverses.
 5. **Clamps:** assert `Σ` is clamped to `±1.5625`; assert output magnitude ∈
    `[0.047, 1.25]` after Ubat gain; assert Ubat gain moves the output per `0x145`.
-6. **Reset:** `reset()` zeroes I/I2/P-history state (no `m_reference` state — it is memoryless).
+6. **Reset:** `reset()` zeroes I/I2/P-history and `m_ref2` (the reference `r` itself is
+   memoryless — recomputed each cycle from tps1/tps2).
 
 **Bench (hardware / simulator):**
 

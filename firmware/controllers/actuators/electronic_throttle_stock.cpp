@@ -19,21 +19,27 @@ float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t
 	m_iState += config->etbStockIFilterGain * (iIn - m_iState);
 	float I = m_iState;
 
-	float i2in = interpolate2d(r - actual, config->etbStockI2Bins, config->etbStockI2Values);
+	// I2 integrates the ERROR: stock axis 0x14 = (ref2 - actual) where ref2 is the
+	// previous-cycle target (0x20001CBC), NOT the redundancy split (reference - actual).
+	// This gives a real (weak) error integrator that both cancels offset and damps the
+	// slow limit cycle. The clamp (0x140) is symmetric ±0.3125, not one-sided.
+	float i2in = interpolate2d(m_ref2 - actual, config->etbStockI2Bins, config->etbStockI2Values);
 	float i2cl = interpolate2d(actual - r, config->etbStockI2ClampBins, config->etbStockI2ClampValues);
 	m_i2Accum = clampF(config->etbStockI2LimitMin, m_i2Accum + i2in * i2cl, config->etbStockI2LimitMax);
 	float I2 = m_i2Accum;
 
-	float D = interpolate2d(r - actual, config->etbStockDBins, config->etbStockDValues)
+	// D (0x142) is also indexed by (ref2 - actual) × (actual - r); data all-zero here.
+	float D = interpolate2d(m_ref2 - actual, config->etbStockDBins, config->etbStockDValues)
 	        * interpolate2d(actual - r, config->etbStockDScaleBins, config->etbStockDScaleValues);
 
 	float ff = interpolate2d(e, config->etbStockFf1Bins, config->etbStockFf1Values)
 	         + interpolate2d(e, config->etbStockFf2Bins, config->etbStockFf2Values);
-	// FF-scale table: row selected by sign(e), column axis = etbStockIBins (over `actual`).
+	// FF-scale (0x13c): row by sign(e), column = (target - reference) — the SAME axis
+	// as the I-input (stock 0x16 = B - r), NOT `actual` (absolute position).
 	if (e >= 0) {
-		ff *= interpolate2d(actual, config->etbStockIBins, config->etbStockFfScalePos);
+		ff *= interpolate2d(target - r, config->etbStockIBins, config->etbStockFfScalePos);
 	} else {
-		ff *= interpolate2d(actual, config->etbStockIBins, config->etbStockFfScaleNeg);
+		ff *= interpolate2d(target - r, config->etbStockIBins, config->etbStockFfScaleNeg);
 	}
 
 	float sum = clampF(-1.5625f, P + I + I2 + D + ff, 1.5625f);
@@ -42,6 +48,8 @@ float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t
 	if (out > 0)      out = clampF(config->etbStockDutyMin, out, config->etbStockDutyMax);
 	else if (out < 0) out = clampF(-config->etbStockDutyMax, out, -config->etbStockDutyMin);
 	else              out = 0;
+
+	m_ref2 = target;   // one-cycle-delayed target for I2/D (stock ref2 = B)
 	return -out * 64.0f;   // sign flip (positive=OPEN) + stock 1.0 -> 64% rusEFI duty
 }
 
@@ -49,6 +57,7 @@ void EtbStockRegulator::reset(const char*) {
 	m_prevError = 0;
 	m_iState = 0;
 	m_i2Accum = 0;
+	m_ref2 = 0;
 }
 
 void setDefaultEtbStockParameters() {
@@ -56,9 +65,10 @@ void setDefaultEtbStockParameters() {
 		-3.5625f, -1.5625f, -0.8125f, -0.5625f, -0.3125f, -0.0625f,
 		0.0625f, 0.3125f, 0.5625f, 0.8125f, 1.5625f, 3.5625f
 	};
+	// Stock P (0x141) has a true deadband at |Δe| ≤ 0.0625% (data 0.0).
 	const float pValues[12] = {
-		0.546875f, 0.421875f, 0.265625f, 0.15625f, 0.0625f, 0.015625f,
-		-0.015625f, -0.0625f, -0.15625f, -0.265625f, -0.421875f, -0.546875f
+		0.546875f, 0.421875f, 0.265625f, 0.15625f, 0.0625f, 0.0f,
+		0.0f, -0.0625f, -0.15625f, -0.265625f, -0.421875f, -0.546875f
 	};
 
 	const float iBins[16] = {
@@ -81,11 +91,11 @@ void setDefaultEtbStockParameters() {
 
 	const float ffScaleNeg[16] = {
 		1.19995f, 1.19995f, 1.19995f, 1.19995f, 1.0f, 1.0f, 1.0f, 1.0f,
-		1.0f, 1.0f, 1.0f, 1.0f, 0.94995f, 0.89734f, 0.80005f, 0.80005f
+		1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.94995f, 0.89734f, 0.80005f
 	};
 	const float ffScalePos[16] = {
 		1.19995f, 1.19995f, 1.19995f, 1.19995f, 1.09998f, 1.05005f, 1.0f, 1.0f,
-		1.0f, 1.0f, 1.0f, 0.94995f, 0.89734f, 0.80005f, 0.80005f, 0.80005f
+		1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.94995f, 0.89734f, 0.80005f
 	};
 
 	const float i2Bins[12] = {
@@ -135,8 +145,8 @@ void setDefaultEtbStockParameters() {
 	copyArray(config->etbStockI2Values, i2Values);
 	copyArray(config->etbStockI2ClampBins, i2ClampBins);
 	copyArray(config->etbStockI2ClampValues, i2ClampValues);
-	config->etbStockI2LimitMin = -0.15625f;
-	config->etbStockI2LimitMax = 0.0f;
+	config->etbStockI2LimitMin = -0.3125f;
+	config->etbStockI2LimitMax = 0.3125f;
 
 	copyArray(config->etbStockDBins, i2Bins);
 	copyArray(config->etbStockDValues, dValues);

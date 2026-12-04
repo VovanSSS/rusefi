@@ -146,7 +146,7 @@ Each entry lists the decoded **DATA** (Q13) and the decoded **X-AXIS** bins.
 
 ---
 
-### 1.6 FF-scale — `0x13c` (2-row table: sign-of-error × position)
+### 1.6 FF-scale — `0x13c` (2-row table: sign-of-error × error)
 
 ⚠️ **Not a plain 16-point curve.** `FUN_08021920` reads it via the *indexed* accessor
 `FUN_08004978(ctx, 0x13c, sign)` where `sign = (~error >> 31) & 1` is **0 for negative
@@ -154,7 +154,7 @@ error, 1 for positive error**. The `+6` field (`=2`) is the row count and `+4` (
 is the per-row stride, so it is effectively a **2×16** table:
 
 - row index = **sign of error** (`0` = error<0, `1` = error≥0)
-- column axis = **position** (shares the I-input axis `0x08040060`, bins §1.2)
+- column axis = **target − reference (error)** (shares the I-input axis `0x08040060`, bins §1.2)
 
 | # | position X raw | X (%) | row 0 (err<0) raw | row 0 (Q13) | row 1 (err≥0) raw | row 1 (Q13) |
 |---|---|---|---|---|---|---|
@@ -178,14 +178,14 @@ is the per-row stride, so it is effectively a **2×16** table:
 `desc=0x0804645C`, `data=0x08065650` (row 1 begins at `0x08065670`), `axis-data=0x08060310`.
 
 The feed-forward term is `(FF1 + FF2) * FF-scale`; the two rows differ only in the
-near-zero position band (cols 4–5), i.e. the gain is shaped slightly differently on
+near-zero error band (cols 4–5), i.e. the gain is shaped slightly differently on
 each side of zero error.
 
 ---
 
 ### 1.7 I2 (second integral) — `0x13e`
 
-- type **curve**, N = **12**, Q = **13**, axis = **reference − actual** (RAM input `0x20000D1C`)
+- type **curve**, N = **12**, Q = **13**, axis = **previous target − actual** (`ref2 − actual`; RAM input `0x20000D14`, ref2 `0x20001CBC`)
 - `desc=0x080463E4`, `data=0x080655BC`, `axis-data=0x080602E0` (axis type int16)
 
 | # | X raw | X (%) | DATA raw | DATA (Q13) |
@@ -231,23 +231,23 @@ All DATA = `8192` (= **1.0**); the clamp is effectively disabled by calibration.
 
 ### 1.9 I2-limit — `0x140` (2-element array)
 
-- type **scalar** (indexed), N = **2**, Q = **13**
+- type **scalar** (indexed), N = **2**, Q = **13** (values stored as 32-bit)
 - `desc=0x080463D8`, `data=0x080655B4`
 
-| index | DATA raw | DATA (Q13) |
+| index | DATA raw (32-bit) | contribution (Q13) |
 |---|---|---|
-| 0 | 0 | 0.0 |
-| 1 | −1280 | −0.15625 |
+| 0 | −1280 << 16 | −0.3125 |
+| 1 | +1280 << 16 | +0.3125 |
 
 Read as `FUN_080049a6(ctx, 0x140, 0)` and `(…, 0x140, 1)` — the I2 accumulator
-limits. (Note: raw order is `[0, −1280]`, i.e. `[0, −0.15625]`.)
+limits, **symmetric ±0.3125** (contribution `I2acc >> 15` = ±2560 Q13).
 
 ---
 
 ### 1.10 D (derivative) — `0x142`
 
-- type **curve**, N = **12**, Q = **13**, axis = **reference − actual** — **shared with I2 (`0x13e`)**, not P.
-  (axis-desc `0x0803FF98`, RAM input `0x20000D1C`; corrects the “same axis as P?” guess.)
+- type **curve**, N = **12**, Q = **13**, axis = **previous target − actual** (`ref2 − actual`) — **shared with I2 (`0x13e`)**, not P.
+  (axis-desc `0x0803FF98`, RAM input `0x20000D14`, ref2 `0x20001CBC`; corrects the “same axis as P?” guess.)
 - `desc=0x08046410`, `data=0x080655F0`, `axis-data=0x080602E0`
 
 | # | X raw | X (%) | DATA raw | DATA (Q13) |
@@ -379,7 +379,7 @@ Every DATA value matches the provided known-raw list (Q13, `÷8192`).
 | I-filter | 0x13a | 4915 (=0.60) | 4915 | ✅ |
 | I2 | 0x13e | 4,22,22,26,11,5,−5,−11,−26,−22,−22,−4 | identical | ✅ |
 | I2-clamp | 0x13f | all 8192 (=1.0) | identical | ✅ |
-| I2-limit | 0x140 | [0, −1280] | [0, −1280] | ✅ |
+| I2-limit | 0x140 | [−1280<<16, +1280<<16] (32-bit) | [−1280<<16, +1280<<16] → ±0.3125 | ✅ |
 | D | 0x142 | all 0 | identical | ✅ |
 | D-scale | 0x143 | 4096,5734,…,4096 | identical | ✅ |
 | FF1 | 0x13b | 8320,4800,3840,1920,960,−960,−1920,−3840,−4800,−7680 | identical | ✅ |
@@ -414,7 +414,7 @@ rusEFI ETB primitives (see `firmware/controllers/actuators/electronic_throttle.c
 | P (`0x141`) | `etb.pFactor` | Q13 → rusEFI gain units. |
 | I-input (`0x139`) + I-filter (`0x13a`) | `etb.iFactor` | `0x13a` (0.60) is a 1st-order integrator input filter; rusEFI may need a separate LPF or folded gain. |
 | I2 (`0x13e`) | second integrator — **no direct rusEFI equivalent** | `0x13e`/`0x13f`/`0x140` form a double-integral path; rusEFI `pid_s` has a single integrator — extend or fold into `etb.iFactor`. |
-| I2-clamp (`0x13f`) / I2-limit (`0x140`) | `etb_iTermMin` / `etb_iTermMax` (analog) | `0x13f` = 1.0 (disabled); `0x140` = [0, −0.156]. |
+| I2-clamp (`0x13f`) / I2-limit (`0x140`) | `etb_iTermMin` / `etb_iTermMax` (analog) | `0x13f` = 1.0 (disabled); `0x140` = symmetric ±0.3125 (32-bit `[−1280<<16, +1280<<16]`). |
 | D (`0x142`) × D-scale (`0x143`) | `etb.dFactor` | D data is all-zero (disabled) in this calibration. |
 | out-gain (`0x145`) | **NEW Ubat-gain table** | new `etbUbatGainBins`/`etbUbatGainValues` (bins in V, 6…19 V) multiplying the PID output before the duty clamp. |
 | duty max (`0x49e`) | `etb.maxValue` | ±1.25 → ±125 % (or clamp 100 %). |
@@ -427,12 +427,19 @@ rusEFI ETB primitives (see `firmware/controllers/actuators/electronic_throttle.c
 
 1. **FF-scale (`0x13c`) is 2×16, not a 16-point curve** — the “sign of error”
    is the **row index** (`FUN_08004978(ctx, 0x13c, sign)`), and the 16 columns are
-   the **position** axis (shared with `0x139`). Row 0 = negative error, row 1 =
-   positive error; they differ only in the near-zero band.
+   the **target − reference (error)** axis (shared with `0x139`). Row 0 = negative error,
+   row 1 = positive error; they differ only in the near-zero band.
 2. **D (`0x142`) shares the I2 axis (`0x0803FF98`), not the P axis.**
    D-scale (`0x143`) shares the I2-clamp axis (`0x08040014`).
+   ⚠️ Corrected (2026-12-04): that shared axis is **`ref2 − actual`** — the previous
+   target `ref2` (RAM `0x20001CBC`) minus `actual` — **not** `reference − actual`
+   (consensus). I2 and D are indexed by the *previous target*, not by the consensus.
 3. **`0x49e`/`0x49f`/`0x140`/`0x146` are 2-element indexed arrays** (scalar type
    with N=2), not single scalars. `0x146` is read **byte-wise**.
 4. **Axis `step` field is a search hint, not the data scale.** The physical scale
    is derived from the declared FF ranges (25600 = 100 %) and the battery ADC
    (820 counts/V).
+5. **Target slew-rate limiter `0x149`/`0x14a`** (separate pre-stage, NOT yet ported):
+   `B = clamp(rawTarget, B−L, B+L)` with `L = ±2.5%/cycle` for `2% < pos < 45%`, else
+   `±0.125%/cycle`; `0x149 = {640, 32} = {2.5%, 0.125%}`, `0x14a = {512, 11520} =
+   {2%, 45%}`. `ref2` (prev target) is the limiter output feeding the I2/D axis.

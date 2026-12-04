@@ -547,14 +547,12 @@ expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t obs
 			// ETB_PERCENT_TO_DUTY (0.01f * x, clamped ±0.9), i.e. 0.01 * 80 = 0.8, which is
 			// below the ±0.9 clamp, so the overdrive is NOT capped.
 
-			// Stock semantics (m749_etb_port_controller_structure.md §3.2):
-			//   a (actual)  = PRIMARY TPS,  r (reference) = redundant consensus
-			//   0.5*(primary + secondary). `observation` is already Sensor::get(Tps1),
-			//   i.e. that consensus, so pass it as `r`; pass the PRIMARY as `a` so the
-			//   I2/D redundancy signal (r - a) = 0.5*(secondary - primary) stays real
-			//   instead of collapsing to zero.
-			SensorType pri = functionToTpsSensorPrimary(m_function);
-			percent_t actual = Sensor::get(pri).value_or(observation);
+			// Stock semantics (disassembly-verified 2026-12-04):
+			//   a (actual) = redundant consensus 0.5*(ch1+ch2), written by FUN_08021004;
+			//   r (reference/опора) = the same consensus, written by a separate writer
+			//   (FUN_08020420/FUN_0808a5a4). Both map to Sensor::get(Tps1) = `observation`.
+			//   (The earlier "actual = primary" reading was wrong — see session record.)
+			percent_t actual = observation;
 			percent_t reference = observation;
 			float batteryV = Sensor::getOrZero(SensorType::BatteryVoltage);
 			return m_stockRegulator.getOutput(target, actual, reference, batteryV);

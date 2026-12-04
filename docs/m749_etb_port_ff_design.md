@@ -1,5 +1,14 @@
 # M74.9 → rusEFI: Porting the stock ETB feed-forward (design)
 
+> ⚠️ **SUPERSEDED (2026-12-04).** The claim below that опора (`DAT_08021d2c`) is a
+> "slowly-moving learned hold" is **WRONG**. Disassembly (2026-12-04): опора is a
+> **memoryless redundant-TPS consensus**; the "learned hold" is a *different* one-shot
+> autozero state (D/E `0x20001C16` / `0x20001C18`) blended into the consensus input in
+> one runtime path. Also, FF-scale (`0x13c`) is column-indexed by `B − r` (target −
+> consensus ≈ **error**), not by `actual` (position). See
+> `m749_etb_tuning_session_record.md` «Сессия 3». The historical analysis below is
+> retained as-is.
+
 Status: **design only** — no code or existing docs modified. This document decides *how*
 to port the stock M74.9 position-regulator feed-forward (`FUN_08021920`, tables
 `0x13b`/`0x13d`/`0x13c`) into rusEFI's `EtbController`, and why the stock FF cannot be

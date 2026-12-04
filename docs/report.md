@@ -1,6 +1,34 @@
 # Work Report
 
-## 2026-12-04 - m74_9 ETB: fix stock-regulator reference/actual + remove P deadband
+## 2026-12-04 (2) - m74_9 ETB stock regulator: disassembly-verified wiring fixes (I2/FF-scale/actual) — the real flap root cause
+
+The user confirmed the stock tables work perfectly on this throttle (no flap, no hang),
+so the bug had to be in the **implementation**, not the tables. Ghidra disassembly of
+`FUN_08021920` (verified against the full-flash dump) vs our `EtbStockRegulator::getOutput`
+revealed several wiring errors. Both this entry and the "reference/actual + remove P
+deadband" entry below are superseded by this one (full address-evidence list in
+`docs/m749_etb_tuning_session_record.md` «Сессия 3»).
+
+Fixes (all in `electronic_throttle_stock.{h,cpp}`, `electronic_throttle.cpp`, `21129-1.msq`):
+
+1. **I2 (`0x13e`) was wired to `reference − actual` (consensus − primary ≈ split ≈ 0) — dead.**
+   Stock integrates `ref2 − actual` (previous target − actual = error). Rewired to `m_ref2 − actual`
+   (new state `m_ref2` = one-cycle-delayed target). This is the main flap cause: the integrator did nothing.
+2. **I2 clamp was one-sided `[−0.156, 0]`.** Stock `0x140` is 32-bit `[−1280<<16, +1280<<16]` →
+   contribution `±2560 Q13 = ±0.3125` symmetric. Fixed `etbStockI2LimitMin/Max = ±0.3125`.
+3. **FF-scale (`0x13c`) column was `actual` (position).** Stock column = `B − r` (target − consensus ≈ error),
+   same axis as the I-input. Fixed to `target − reference`.
+4. **`actual` was primary.** Stock `actual_pos` = redundant consensus (`Sensor::get(Tps1)`). Fixed `actual = observation`.
+5. **P deadband was removed (→ ±0.0156).** Stock `0x141` has `0.0` at ±0.0625%. Reverted.
+6. FF-scale table data was shifted (dropped a trailing `1.0`, duplicated `0.80005`) — fixed.
+7. D (`0x142`) also rewired to `ref2 − actual` (dormant, data=0).
+
+Not ported (separate feature, affects transients not the steady flap): target slew-rate limiter
+`0x149`/`0x14a` (±2.5%/cycle in 2–45%, ±0.125% near ends).
+
+Build-verified: `build/rusefi.elf` + `build/rusefi_app.srec` compile/link.
+
+## 2026-12-04 - m74_9 ETB: fix stock-regulator reference/actual + remove P deadband [SUPERSEDED]
 
 Log analysis of the stock regulator on the bench exposed two more port bugs:
 

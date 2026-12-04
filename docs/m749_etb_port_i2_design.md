@@ -1,5 +1,12 @@
 # M74.9 ETB — Second Integrator (I2) → rusEFI: Port-or-Skip Design
 
+> ⚠️ **SUPERSEDED (2026-12-04).** The central premise here — a **one-sided,
+> closing-only I2** — was a mis-read of the disassembly. Correct: I2 (`0x13e`) is
+> indexed by `ref2 − actual` (previous-cycle target − actual = **error**), not
+> `reference − actual`; and its clamp `0x140` is **symmetric ±0.3125** (= ±2560 Q13),
+> not one-sided `[0, −0.15625]`. See `m749_etb_tuning_session_record.md` «Сессия 3».
+> The historical analysis below is retained as-is.
+
 **Scope:** decide whether and how to port the stock position-controller's second,
 one-sided integrator (`0x13e` / `0x13f` / `0x140`) into rusEFI's `EtbController`.
 This document is a design proposal only — no code or existing docs are modified.

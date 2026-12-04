@@ -19,7 +19,8 @@ public:
 private:
 	float m_prevError = 0;   // previous error (P-by-Δe)
 	float m_iState = 0;      // I = first-order LPF of curve(t - r)
-	float m_i2Accum = 0;     // I2 one-sided accumulator
+	float m_i2Accum = 0;     // I2 accumulator: integrates (ref2 - actual), symmetric clamp
+	float m_ref2 = 0;        // one-cycle-delayed target (stock ref2, RAM 0x20001CBC)
 };
 
 void setDefaultEtbStockParameters();
