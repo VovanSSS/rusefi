@@ -1,5 +1,32 @@
 # Work Report
 
+## 2026-12-04 - m74_9 ETB: fix stock-regulator reference/actual + remove P deadband
+
+Log analysis of the stock regulator on the bench exposed two more port bugs:
+
+1. **reference/actual double-count.** `EtbController::getClosedLoop` passed
+   `observation` (= `Sensor::get(Tps1)` = the redundant consensus
+   `0.5·(primary+secondary)`) as `actual`, and computed
+   `reference = 0.5·(observation + secondary)` — i.e. it averaged the consensus with
+   the secondary AGAIN, so `reference = 0.25·primary + 0.75·secondary`. Per
+   `docs/m749_etb_port_controller_structure.md §3.2` the stock regulator takes
+   `actual = PRIMARY` and `reference = consensus`, so the I2/D redundancy signal
+   `(r − a) = 0.5·(secondary − primary)` stays real. Fixed:
+   `actual = Sensor::get(Tps1Primary)`, `reference = observation`.
+
+2. **P deadband makes the damper inert.** The stock P (by Δe) table has a flat
+   ±0.0625% band; at the 500 Hz loop per-cycle Δe is ~0.008%, so P never fires and the
+   regulator's only slow damping is the one-sided I2 accumulator. Replaced the flat
+   band with a linear crossing through zero (`pValues` 0.0 → ±0.015625, same −0.25
+   slope), so P damps small/fast plate motion.
+
+Remaining (documented, not yet fixed): the one-sided I2 accumulator
+(`etbStockI2*`, clamp [−0.156, 0]) winds OPEN when `secondary > primary`. Because the
+redundant TPS pair has a gain mismatch (`tps1Split` grows −0.3% → −2.6% over the
+range), I2 winds up during a throttle blip and holds the plate open afterwards — so
+after burn the plate reaches target, but after one pedal press the idle RPM hangs high.
+Next step is to null the split (gain calibration) or add an I2 deadband/decay/unwind.
+
 ## 2026-12-04 - m74_9 ETB: fix stock-regulator flag (reversed labels), default it ON, drop the closing-gain experiment
 
 Root cause of "stock regulator never activates": the `bit etbUseStockRegulator`
