@@ -2092,7 +2092,7 @@ float[TMF_RATIO_SIZE x TMF_SIZE] tmfTable;;"", 1, 0, 0, 255, 2
 #define ETB_STOCK_I2_CURVE_SIZE   12
 #define ETB_STOCK_UBAT_GAIN_CURVE_SIZE 14
 
-		bit etbUseStockRegulator,"no","yes";Use stock M74.9 position regulator instead of the classic PID
+		bit etbUseStockRegulator,"yes","no";Use stock M74.9 position regulator instead of the classic PID
 
 		float[ETB_STOCK_P_CURVE_SIZE] etbStockPBins;stock ETB P-curve bins;"%", 1, 0, -20, 20, 2
 		float[ETB_STOCK_P_CURVE_SIZE] etbStockPValues;stock ETB P-curve values;"", 1, 0, -2, 2, 4

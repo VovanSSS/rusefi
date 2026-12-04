@@ -33,13 +33,13 @@ const char* getBoardSpecificPinName(brain_pin_e brainPin) {
 		case Gpio::F8:
 			return "Crank position sensor (pin A)";
 		case Gpio::L9779_IGN_1:
-			return "Coil 1 (< +2.5v) / Coils 1,4";
+			return "Coil 1 (< +2.5v)";
 		case Gpio::L9779_IGN_2:
-			return "Coil 2  (< +2.5v) (not populated)";
+			return "Coil 2 (< +2.5v)";
 		case Gpio::L9779_IGN_3:
-			return "Coil 3  (< +2.5v) / Coils 2,4";
+			return "Coil 3 (< +2.5v)";
 		case Gpio::L9779_IGN_4:
-			return "Coil 4  (< +2.5v) (not populated)";
+			return "Coil 4 (< +2.5v)";
 		case Gpio::L9779_OUT_1:
 			return "Injector 4";
 		case Gpio::L9779_OUT_13:
@@ -61,9 +61,9 @@ const char* getBoardSpecificPinName(brain_pin_e brainPin) {
 		case Gpio::L9779_OUT_4:
 			return "Injector 1";
 		case Gpio::L9779_OUT_5:
-			return "EVAP solenoid control";
-		case Gpio::L9779_OUT_6:
 			return "Oxygen sensor 1 heater";
+		case Gpio::L9779_OUT_6:
+			return "EVAP solenoid control";
 		case Gpio::L9779_OUT_7:
 			return "Oxygen sensor 2 heater";
 		default:

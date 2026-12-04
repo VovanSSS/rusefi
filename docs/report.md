@@ -1,5 +1,34 @@
 # Work Report
 
+## 2026-12-04 - m74_9 ETB: fix stock-regulator flag (reversed labels), default it ON, drop the closing-gain experiment
+
+Root cause of "stock regulator never activates": the `bit etbUseStockRegulator`
+field in `firmware/integration/rusefi_config.txt` was declared `,"no","yes"`
+(i.e. "yes" mapped to bit 0 / false). In rusEFI the FIRST label is the ON/true text,
+so the field was backwards: checking "yes" in TunerStudio actually wrote false and
+`getOpenLoop` kept computing the classic open-loop bias (`ETB1: etbFeedForward`
+non-zero). Swapped it to `,"yes","no"` — now "yes" = stock regulator ON.
+
+Also default the stock M74.9 regulator ON for this board:
+`firmware/config/boards/m74_9/board_configuration.cpp`
+(`m74_9_boardDefaultConfiguration`) sets `config->etbUseStockRegulator = true` on
+fresh/reset configs (still user-overridable in TS).
+
+A position-indexed "closing gain" table (`etbClosingGainBins/Values`) was prototyped
+to soften the classic-mode release slam, then REMOVED: the stock regulator already
+soft-lands via its error-indexed FF, and the extra gain damped closing enough to
+leave the plate stuck open (~4.7% limp-home) or hanging above target. Reverted the
+config fields, the `getClosedLoop` code, the defaults and the unit test.
+
+Build/validation: full m74_9 three-stage image builds (main app + OpenBLT + merge/CRC)
+using the macOS `hex2dfu` at `misc/hex2dfu/hex2dfu.mac` via
+`H2D=../misc/hex2dfu/hex2dfu.mac` (the bundled `misc/encedo_hex2dfu/hex2dfu.bin` is a
+Linux ELF and fails on macOS). Unit tests `etb.*` + `EtbStockRegulator.*` pass.
+Stale `.ini` caches in `~/rusefi_m74_9.ini`, `~/.rusEFI/ini_database/*.ini` and
+`~/.efiAnalytics/TunerStudio/config/ecuDef/*m74_9*.ini` must be refreshed when the
+config layout changes (offset 4676 -> 4740 and back), otherwise TS burns the flag at
+the wrong offset.
+
 ## 2026-11-04 (3) - m74_9: drop TRIGGER_RAM_CODE, keep ZW placement via plain noinline
 
 The TRIGGER_RAM_CODE macro (global.h) and all its markers were removed: the

@@ -247,6 +247,9 @@ const ConfigParameter allParameters[] = {
 	{ 0x16D8CD4B, // auxFrequencyFilter
 		[]() -> float { return engineConfiguration->auxFrequencyFilter; },
 		[](float value) { engineConfiguration->auxFrequencyFilter = value; } },
+	{ 0x1700B262, // m74_9ImmoOff
+		[]() -> float { return config->m74_9ImmoOff; },
+		[](float value) { config->m74_9ImmoOff = value != 0; } },
 	{ 0x171FBE29, // trigger.customSkippedToothCount
 		[]() -> float { return engineConfiguration->trigger.customSkippedToothCount; },
 		[](float value) { engineConfiguration->trigger.customSkippedToothCount = static_cast<int>(value); } },
@@ -604,6 +607,9 @@ const ConfigParameter allParameters[] = {
 	{ 0x434CD837, // mc33_t_min_boost
 		[]() -> float { return engineConfiguration->mc33_t_min_boost; },
 		[](float value) { engineConfiguration->mc33_t_min_boost = static_cast<uint16_t>(value); } },
+	{ 0x43B71452, // m74_9ImmoEnabled
+		[]() -> float { return config->m74_9ImmoEnabled; },
+		[](float value) { config->m74_9ImmoEnabled = value != 0; } },
 	{ 0x43D215F6, // burstKnockEnabled
 		[]() -> float { return engineConfiguration->burstKnockEnabled; },
 		[](float value) { engineConfiguration->burstKnockEnabled = value != 0; } },
@@ -895,6 +901,12 @@ const ConfigParameter allParameters[] = {
 	{ 0x626E5D5F, // maxInjectorDutySustained
 		[]() -> float { return engineConfiguration->maxInjectorDutySustained; },
 		[](float value) { engineConfiguration->maxInjectorDutySustained = static_cast<uint8_t>(value); } },
+	{ 0x627F8C90, // etbStockDutyMax
+		[]() -> float { return config->etbStockDutyMax; },
+		[](float value) { config->etbStockDutyMax = value; } },
+	{ 0x627F8D8E, // etbStockDutyMin
+		[]() -> float { return config->etbStockDutyMin; },
+		[](float value) { config->etbStockDutyMin = value; } },
 	{ 0x62DE5746, // nitrousMinimumVehicleSpeed
 		[]() -> float { return engineConfiguration->nitrousMinimumVehicleSpeed; },
 		[](float value) { engineConfiguration->nitrousMinimumVehicleSpeed = static_cast<uint16_t>(value); } },
@@ -1060,6 +1072,12 @@ const ConfigParameter allParameters[] = {
 	{ 0x7928A620, // highPressureFuel.v2
 		[]() -> float { return engineConfiguration->highPressureFuel.v2; },
 		[](float value) { engineConfiguration->highPressureFuel.v2 = value; } },
+	{ 0x79B44104, // etbStockI2LimitMax
+		[]() -> float { return config->etbStockI2LimitMax; },
+		[](float value) { config->etbStockI2LimitMax = value; } },
+	{ 0x79B44202, // etbStockI2LimitMin
+		[]() -> float { return config->etbStockI2LimitMin; },
+		[](float value) { config->etbStockI2LimitMin = value; } },
 	{ 0x79CB1D16, // rusefiVerbose29b
 		[]() -> float { return engineConfiguration->rusefiVerbose29b; },
 		[](float value) { engineConfiguration->rusefiVerbose29b = value != 0; } },
@@ -1660,6 +1678,9 @@ const ConfigParameter allParameters[] = {
 	{ 0xB58E2B95, // fuelPumpReliefRecoverOverpressure
 		[]() -> float { return engineConfiguration->fuelPumpReliefRecoverOverpressure; },
 		[](float value) { engineConfiguration->fuelPumpReliefRecoverOverpressure = static_cast<uint16_t>(value); } },
+	{ 0xB5E00D26, // etbUseStockRegulator
+		[]() -> float { return config->etbUseStockRegulator; },
+		[](float value) { config->etbUseStockRegulator = value != 0; } },
 	{ 0xB6510BCA, // measureMapOnlyInOneCylinder
 		[]() -> float { return engineConfiguration->measureMapOnlyInOneCylinder; },
 		[](float value) { engineConfiguration->measureMapOnlyInOneCylinder = value != 0; } },
@@ -2053,6 +2074,9 @@ const ConfigParameter allParameters[] = {
 	{ 0xD96F6E19, // useTLE8888_stepper
 		[]() -> float { return engineConfiguration->useTLE8888_stepper; },
 		[](float value) { engineConfiguration->useTLE8888_stepper = value != 0; } },
+	{ 0xDA58130B, // canOpenBLT
+		[]() -> float { return engineConfiguration->canOpenBLT; },
+		[](float value) { engineConfiguration->canOpenBLT = value != 0; } },
 	{ 0xDA5D1348, // misfireSettleCycles
 		[]() -> float { return engineConfiguration->misfireSettleCycles; },
 		[](float value) { engineConfiguration->misfireSettleCycles = static_cast<uint16_t>(value); } },
@@ -2371,6 +2395,9 @@ const ConfigParameter allParameters[] = {
 	{ 0xFA9A6B33, // stft.maxAfr
 		[]() -> float { return engineConfiguration->stft.maxAfr; },
 		[](float value) { engineConfiguration->stft.maxAfr = value; } },
+	{ 0xFB0D91D2, // etbStockIFilterGain
+		[]() -> float { return config->etbStockIFilterGain; },
+		[](float value) { config->etbStockIFilterGain = value; } },
 	{ 0xFB24A94C, // hpfpActivationAngle
 		[]() -> float { return engineConfiguration->hpfpActivationAngle; },
 		[](float value) { engineConfiguration->hpfpActivationAngle = static_cast<uint8_t>(value); } },

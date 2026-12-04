@@ -5,14 +5,14 @@
 
 #define PIN_AA1 F8
 #define PIN_AC2_switch_inputs F6
-#define PIN_AC2_analog_inputs EFI_ADC_4
+#define PIN_AC2_analog_inputs EFI_ADC_32
 #define PIN_AC3_switch_inputs A1
 #define PIN_AC3_analog_inputs EFI_ADC_1
-#define PIN_AC4 L9779_OUT_6
+#define PIN_AC4 L9779_OUT_5
 #define PIN_AD2 E1
 #define PIN_AD3_switch_inputs F5
-#define PIN_AD3_analog_inputs EFI_ADC_15
-#define PIN_AE4 L9779_OUT_5
+#define PIN_AD3_analog_inputs EFI_ADC_39
+#define PIN_AE4 L9779_OUT_6
 #define PIN_AF2 B12
 #define PIN_AF4 L9779_OUT_4
 #define PIN_AG2_event_inputs B9
@@ -25,7 +25,7 @@
 #define PIN_AK2_switch_inputs C2
 #define PIN_AK2_analog_inputs EFI_ADC_12
 #define PIN_AK3_switch_inputs F3
-#define PIN_AK3_analog_inputs EFI_ADC_9
+#define PIN_AK3_analog_inputs EFI_ADC_37
 #define PIN_AK4 L9779_OUT_7
 #define PIN_AL1 L9779_IGN_1
 #define PIN_AM1 L9779_IGN_3
@@ -41,5 +41,5 @@
 #define PIN_BD1 L9779_OUT_16
 #define PIN_BE4 L9779_OUT_18
 #define PIN_BF3_switch_inputs F10
-#define PIN_BF3_analog_inputs EFI_ADC_8
+#define PIN_BF3_analog_inputs EFI_ADC_36
 #define PIN_BG1 L9779_OUT_13

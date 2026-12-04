@@ -1261,6 +1261,9 @@ Band rate for primary TTL
 ### throttlePedalSecondaryWOTVoltage
 Pedal in the floor
 
+### canOpenBLT
+Allow OpenBLT on Primary CAN
+
 ### mc33_hpfp_i_peak
 
 
@@ -2323,6 +2326,24 @@ Engage relief above target pressure plus this value.
 ### fuelPumpReliefRecoverOverpressure
 Release relief at or below target plus this value. Set below the engagement threshold.
 
+### etbUseStockRegulator
+Use stock M74.9 position regulator instead of the classic PID
+
+### etbStockIFilterGain
+stock ETB I-curve filter gain
+
+### etbStockI2LimitMin
+stock ETB I2 lower limit
+
+### etbStockI2LimitMax
+stock ETB I2 upper limit
+
+### etbStockDutyMax
+stock ETB maximum duty cycle
+
+### etbStockDutyMin
+stock ETB minimum duty cycle
+
 ### tcu_shiftTime
 
 
@@ -2427,4 +2448,10 @@ Release relief at or below target plus this value. Set below the engagement thre
 
 ### wizardVeTable
 
+
+### m74_9ImmoEnabled
+Enable m74_9 BCM immobilizer challenge-response (requires working computeImmoResponse).
+
+### m74_9ImmoOff
+Force-disable m74_9 immobilizer (use when physical bypass is installed).
 

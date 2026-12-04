@@ -204,6 +204,10 @@ static void m74_9_boardDefaultConfiguration() {
   setTPS1Inputs(EFI_ADC_12, EFI_ADC_13);
 
   setPPSInputs(EFI_ADC_10, EFI_ADC_11);
+
+	// Default to the stock M74.9 position regulator (FUN_08021920) instead of the
+	// classic PID + open-loop bias. The user can still switch back in TunerStudio.
+	config->etbUseStockRegulator = true;
 }
 
 static void m74_9_boardConfigOverrides() {

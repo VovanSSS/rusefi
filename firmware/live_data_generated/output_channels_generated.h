@@ -1377,327 +1377,464 @@ struct output_channels_s {
 	 */
 	uint16_t instantRpmRange = (uint16_t)0;
 	/**
-	 * Engine
+	 * L9779: WDA error counter
 	 * offset 814
+	 */
+	uint8_t l9779WdaEc = (uint8_t)0;
+	/**
+	 * need 4 byte alignment
+	 * units: units
+	 * offset 815
+	 */
+	uint8_t alignmentFill_at_815[1] = {};
+	/**
+	 * L9779: WDA_INT flag
+	offset 816 bit 0 */
+	bool l9779WdaInt : 1 {};
+	/**
+	 * L9779: Power stage killed (EC>4)
+	offset 816 bit 1 */
+	bool l9779WdaKill : 1 {};
+	/**
+	 * L9779: OUT_DIS latched
+	offset 816 bit 2 */
+	bool l9779OutDis : 1 {};
+	/**
+	offset 816 bit 3 */
+	bool unusedBit_288_3 : 1 {};
+	/**
+	offset 816 bit 4 */
+	bool unusedBit_288_4 : 1 {};
+	/**
+	offset 816 bit 5 */
+	bool unusedBit_288_5 : 1 {};
+	/**
+	offset 816 bit 6 */
+	bool unusedBit_288_6 : 1 {};
+	/**
+	offset 816 bit 7 */
+	bool unusedBit_288_7 : 1 {};
+	/**
+	offset 816 bit 8 */
+	bool unusedBit_288_8 : 1 {};
+	/**
+	offset 816 bit 9 */
+	bool unusedBit_288_9 : 1 {};
+	/**
+	offset 816 bit 10 */
+	bool unusedBit_288_10 : 1 {};
+	/**
+	offset 816 bit 11 */
+	bool unusedBit_288_11 : 1 {};
+	/**
+	offset 816 bit 12 */
+	bool unusedBit_288_12 : 1 {};
+	/**
+	offset 816 bit 13 */
+	bool unusedBit_288_13 : 1 {};
+	/**
+	offset 816 bit 14 */
+	bool unusedBit_288_14 : 1 {};
+	/**
+	offset 816 bit 15 */
+	bool unusedBit_288_15 : 1 {};
+	/**
+	offset 816 bit 16 */
+	bool unusedBit_288_16 : 1 {};
+	/**
+	offset 816 bit 17 */
+	bool unusedBit_288_17 : 1 {};
+	/**
+	offset 816 bit 18 */
+	bool unusedBit_288_18 : 1 {};
+	/**
+	offset 816 bit 19 */
+	bool unusedBit_288_19 : 1 {};
+	/**
+	offset 816 bit 20 */
+	bool unusedBit_288_20 : 1 {};
+	/**
+	offset 816 bit 21 */
+	bool unusedBit_288_21 : 1 {};
+	/**
+	offset 816 bit 22 */
+	bool unusedBit_288_22 : 1 {};
+	/**
+	offset 816 bit 23 */
+	bool unusedBit_288_23 : 1 {};
+	/**
+	offset 816 bit 24 */
+	bool unusedBit_288_24 : 1 {};
+	/**
+	offset 816 bit 25 */
+	bool unusedBit_288_25 : 1 {};
+	/**
+	offset 816 bit 26 */
+	bool unusedBit_288_26 : 1 {};
+	/**
+	offset 816 bit 27 */
+	bool unusedBit_288_27 : 1 {};
+	/**
+	offset 816 bit 28 */
+	bool unusedBit_288_28 : 1 {};
+	/**
+	offset 816 bit 29 */
+	bool unusedBit_288_29 : 1 {};
+	/**
+	offset 816 bit 30 */
+	bool unusedBit_288_30 : 1 {};
+	/**
+	offset 816 bit 31 */
+	bool unusedBit_288_31 : 1 {};
+	/**
+	 * L9779: WDA answer delay
+	 * units: ms
+	 * offset 820
+	 */
+	uint8_t l9779WdaDelayMs = (uint8_t)0;
+	/**
+	 * need 4 byte alignment
+	 * units: units
+	 * offset 821
+	 */
+	uint8_t alignmentFill_at_821[1] = {};
+	/**
+	 * L9779: WDA answered bursts
+	 * offset 822
+	 */
+	uint16_t l9779WdaOk = (uint16_t)0;
+	/**
+	 * L9779: WDA wrong-value rejections
+	 * offset 824
+	 */
+	uint8_t l9779WdaWrong = (uint8_t)0;
+	/**
+	 * L9779: WDA timing misses
+	 * offset 825
+	 */
+	uint8_t l9779WdaMiss = (uint8_t)0;
+	/**
+	 * Engine
+	 * offset 826
 	 */
 	uint8_t engine = (uint8_t)0;
 	/**
 	 * SD: Mount mode
 	 * units: code
-	 * offset 815
+	 * offset 827
 	 */
 	uint8_t sdCardMode = (uint8_t)0;
 	/**
 	 * Dash: Left turn
-	offset 816 bit 0 */
+	offset 828 bit 0 */
 	bool dashLeftTurn : 1 {};
 	/**
 	 * Dash: Right turn
-	offset 816 bit 1 */
+	offset 828 bit 1 */
 	bool dashRightTurn : 1 {};
 	/**
 	 * Dash: Check engine
-	offset 816 bit 2 */
+	offset 828 bit 2 */
 	bool dashCheckEngine : 1 {};
 	/**
 	 * Dash: High beams
-	offset 816 bit 3 */
+	offset 828 bit 3 */
 	bool dashHighBeams : 1 {};
 	/**
 	 * Dash: Parking brake
-	offset 816 bit 4 */
+	offset 828 bit 4 */
 	bool dashParkingBrake : 1 {};
 	/**
 	 * Transmission slip valid
-	offset 816 bit 5 */
+	offset 828 bit 5 */
 	bool transmissionSlipValid : 1 {};
 	/**
-	offset 816 bit 6 */
-	bool unusedBit_291_6 : 1 {};
+	offset 828 bit 6 */
+	bool unusedBit_330_6 : 1 {};
 	/**
-	offset 816 bit 7 */
-	bool unusedBit_291_7 : 1 {};
+	offset 828 bit 7 */
+	bool unusedBit_330_7 : 1 {};
 	/**
-	offset 816 bit 8 */
-	bool unusedBit_291_8 : 1 {};
+	offset 828 bit 8 */
+	bool unusedBit_330_8 : 1 {};
 	/**
-	offset 816 bit 9 */
-	bool unusedBit_291_9 : 1 {};
+	offset 828 bit 9 */
+	bool unusedBit_330_9 : 1 {};
 	/**
-	offset 816 bit 10 */
-	bool unusedBit_291_10 : 1 {};
+	offset 828 bit 10 */
+	bool unusedBit_330_10 : 1 {};
 	/**
-	offset 816 bit 11 */
-	bool unusedBit_291_11 : 1 {};
+	offset 828 bit 11 */
+	bool unusedBit_330_11 : 1 {};
 	/**
-	offset 816 bit 12 */
-	bool unusedBit_291_12 : 1 {};
+	offset 828 bit 12 */
+	bool unusedBit_330_12 : 1 {};
 	/**
-	offset 816 bit 13 */
-	bool unusedBit_291_13 : 1 {};
+	offset 828 bit 13 */
+	bool unusedBit_330_13 : 1 {};
 	/**
-	offset 816 bit 14 */
-	bool unusedBit_291_14 : 1 {};
+	offset 828 bit 14 */
+	bool unusedBit_330_14 : 1 {};
 	/**
-	offset 816 bit 15 */
-	bool unusedBit_291_15 : 1 {};
+	offset 828 bit 15 */
+	bool unusedBit_330_15 : 1 {};
 	/**
-	offset 816 bit 16 */
-	bool unusedBit_291_16 : 1 {};
+	offset 828 bit 16 */
+	bool unusedBit_330_16 : 1 {};
 	/**
-	offset 816 bit 17 */
-	bool unusedBit_291_17 : 1 {};
+	offset 828 bit 17 */
+	bool unusedBit_330_17 : 1 {};
 	/**
-	offset 816 bit 18 */
-	bool unusedBit_291_18 : 1 {};
+	offset 828 bit 18 */
+	bool unusedBit_330_18 : 1 {};
 	/**
-	offset 816 bit 19 */
-	bool unusedBit_291_19 : 1 {};
+	offset 828 bit 19 */
+	bool unusedBit_330_19 : 1 {};
 	/**
-	offset 816 bit 20 */
-	bool unusedBit_291_20 : 1 {};
+	offset 828 bit 20 */
+	bool unusedBit_330_20 : 1 {};
 	/**
-	offset 816 bit 21 */
-	bool unusedBit_291_21 : 1 {};
+	offset 828 bit 21 */
+	bool unusedBit_330_21 : 1 {};
 	/**
-	offset 816 bit 22 */
-	bool unusedBit_291_22 : 1 {};
+	offset 828 bit 22 */
+	bool unusedBit_330_22 : 1 {};
 	/**
-	offset 816 bit 23 */
-	bool unusedBit_291_23 : 1 {};
+	offset 828 bit 23 */
+	bool unusedBit_330_23 : 1 {};
 	/**
-	offset 816 bit 24 */
-	bool unusedBit_291_24 : 1 {};
+	offset 828 bit 24 */
+	bool unusedBit_330_24 : 1 {};
 	/**
-	offset 816 bit 25 */
-	bool unusedBit_291_25 : 1 {};
+	offset 828 bit 25 */
+	bool unusedBit_330_25 : 1 {};
 	/**
-	offset 816 bit 26 */
-	bool unusedBit_291_26 : 1 {};
+	offset 828 bit 26 */
+	bool unusedBit_330_26 : 1 {};
 	/**
-	offset 816 bit 27 */
-	bool unusedBit_291_27 : 1 {};
+	offset 828 bit 27 */
+	bool unusedBit_330_27 : 1 {};
 	/**
-	offset 816 bit 28 */
-	bool unusedBit_291_28 : 1 {};
+	offset 828 bit 28 */
+	bool unusedBit_330_28 : 1 {};
 	/**
-	offset 816 bit 29 */
-	bool unusedBit_291_29 : 1 {};
+	offset 828 bit 29 */
+	bool unusedBit_330_29 : 1 {};
 	/**
-	offset 816 bit 30 */
-	bool unusedBit_291_30 : 1 {};
+	offset 828 bit 30 */
+	bool unusedBit_330_30 : 1 {};
 	/**
-	offset 816 bit 31 */
-	bool unusedBit_291_31 : 1 {};
+	offset 828 bit 31 */
+	bool unusedBit_330_31 : 1 {};
 	/**
 	 * Output Shaft Speed
 	 * units: RPM
-	 * offset 820
+	 * offset 832
 	 */
 	float outputShaftSpeed = (float)0;
 	/**
 	 * @@GAUGE_NAME_TRANS_SLIP@@
 	 * units: %
-	 * offset 824
+	 * offset 836
 	 */
 	float transmissionSlipPercent = (float)0;
 	/**
 	 * "PPS Primary (smoothed)"
 	 * units: V
-	 * offset 828
+	 * offset 840
 	 */
 	float rawPpsPrimary = (float)0;
 	/**
 	 * "PPS Secondary (smoothed)"
 	 * units: V
-	 * offset 832
+	 * offset 844
 	 */
 	float rawPpsSecondary = (float)0;
 	/**
 	 * "PPS Primary (instant)"
 	 * units: V
-	 * offset 836
+	 * offset 848
 	 */
 	float rawRawPpsPrimary = (float)0;
 	/**
 	 * "PPS Secondary (instant)"
 	 * units: V
-	 * offset 840
+	 * offset 852
 	 */
 	float rawRawPpsSecondary = (float)0;
 	/**
 	 * @@GAUGE_NAME_VBAT@@
 	 * units: V
-	 * offset 844
+	 * offset 856
 	 */
 	scaled_channel<int16_t, 1000, 1> rawBattery = (int16_t)0;
 	/**
 	 * "MAF"
 	 * units: V
-	 * offset 846
+	 * offset 858
 	 */
 	scaled_channel<int16_t, 1000, 1> rawMaf = (int16_t)0;
 	/**
 	 * "MAF 2"
 	 * units: V
-	 * offset 848
+	 * offset 860
 	 */
 	scaled_channel<int16_t, 1000, 1> rawMaf2 = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_MAP@@
 	 * units: V
-	 * offset 850
+	 * offset 862
 	 */
 	scaled_channel<int16_t, 1000, 1> rawMap = (int16_t)0;
 	/**
 	 * "MAP fast"
 	 * units: V
-	 * offset 852
+	 * offset 864
 	 */
 	scaled_channel<int16_t, 1000, 1> rawMapFast = (int16_t)0;
 	/**
 	 * "TPS1 Primary"
 	 * units: V
-	 * offset 854
+	 * offset 866
 	 */
 	scaled_channel<int16_t, 1000, 1> rawTps1Primary = (int16_t)0;
 	/**
 	 * "TPS1 Secondary"
 	 * units: V
-	 * offset 856
+	 * offset 868
 	 */
 	scaled_channel<int16_t, 1000, 1> rawTps1Secondary = (int16_t)0;
 	/**
 	 * "TPS2 Primary"
 	 * units: V
-	 * offset 858
+	 * offset 870
 	 */
 	scaled_channel<int16_t, 1000, 1> rawTps2Primary = (int16_t)0;
 	/**
 	 * "TPS2 Secondary"
 	 * units: V
-	 * offset 860
+	 * offset 872
 	 */
 	scaled_channel<int16_t, 1000, 1> rawTps2Secondary = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_IDLE_POSITION@@
 	 * units: V
-	 * offset 862
+	 * offset 874
 	 */
 	scaled_channel<int16_t, 1000, 1> rawIdlePositionSensor = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_WG_POSITION@@
 	 * units: V
-	 * offset 864
+	 * offset 876
 	 */
 	scaled_channel<int16_t, 1000, 1> rawWastegatePosition = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_CLT@@
 	 * units: V
-	 * offset 866
+	 * offset 878
 	 */
 	scaled_channel<int16_t, 1000, 1> rawClt = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_IAT@@
 	 * units: V
-	 * offset 868
+	 * offset 880
 	 */
 	scaled_channel<int16_t, 1000, 1> rawIat = (int16_t)0;
 	/**
 	 * "Ambient T"
 	 * units: V
-	 * offset 870
+	 * offset 882
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAmbientTemp = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_FUEL_PRESSURE_LOW@@
 	 * units: V
-	 * offset 872
+	 * offset 884
 	 */
 	scaled_channel<int16_t, 1000, 1> rawLowFuelPressure = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_FUEL_PRESSURE_HIGH@@
 	 * units: V
-	 * offset 874
+	 * offset 886
 	 */
 	scaled_channel<int16_t, 1000, 1> rawHighFuelPressure = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_OIL_PRESSURE@@
 	 * units: V
-	 * offset 876
+	 * offset 888
 	 */
 	scaled_channel<int16_t, 1000, 1> rawOilPressure = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_AC_PRESSURE@@
 	 * units: V
-	 * offset 878
+	 * offset 890
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAcPressure = (int16_t)0;
 	/**
 	 * "Fuel Level"
 	 * units: V
-	 * offset 880
+	 * offset 892
 	 */
 	scaled_channel<int16_t, 1000, 1> rawFuelLevel = (int16_t)0;
 	/**
 	 * @@GAUGE_NAME_AFR@@
 	 * units: V
-	 * offset 882
+	 * offset 894
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAfr = (int16_t)0;
 	/**
 	 * "AUX 1"
 	 * units: V
-	 * offset 884
+	 * offset 896
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAuxAnalog1 = (int16_t)0;
 	/**
 	 * "AUX 2"
 	 * units: V
-	 * offset 886
+	 * offset 898
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAuxAnalog2 = (int16_t)0;
 	/**
 	 * "AUX 3"
 	 * units: V
-	 * offset 888
+	 * offset 900
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAuxAnalog3 = (int16_t)0;
 	/**
 	 * "AUX 4"
 	 * units: V
-	 * offset 890
+	 * offset 902
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAuxAnalog4 = (int16_t)0;
 	/**
 	 * "AUX Temp 1"
 	 * units: V
-	 * offset 892
+	 * offset 904
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAuxTemp1 = (int16_t)0;
 	/**
 	 * "AUX Temp 2"
 	 * units: V
-	 * offset 894
+	 * offset 906
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAuxTemp2 = (int16_t)0;
 	/**
 	 * units: V
-	 * offset 896
+	 * offset 908
 	 */
 	scaled_channel<int16_t, 1000, 1> rawAnalogInput[LUA_ANALOG_INPUT_COUNT] = {};
 	/**
-	 * offset 912
+	 * offset 924
 	 */
 	uint8_t rawFlexFreq = (uint8_t)0;
 	/**
 	 * need 4 byte alignment
 	 * units: units
-	 * offset 913
+	 * offset 925
 	 */
-	uint8_t alignmentFill_at_913[3] = {};
+	uint8_t alignmentFill_at_925[3] = {};
 };
-static_assert(sizeof(output_channels_s) == 916);
+static_assert(sizeof(output_channels_s) == 928);
 
 // end
 // this section was generated automatically by rusEFI tool config_definition_base-all.jar based on (unknown script) console/binary/output_channels.txt

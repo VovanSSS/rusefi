@@ -832,6 +832,30 @@ float getOutputValueByHash(const int hash) {
 // instantRpmRange
 		case -748456478:
 			return engine->outputChannels.instantRpmRange;
+// l9779WdaEc
+		case -1286079499:
+			return engine->outputChannels.l9779WdaEc;
+// l9779WdaInt
+		case 509054328:
+			return engine->outputChannels.l9779WdaInt;
+// l9779WdaKill
+		case -381010087:
+			return engine->outputChannels.l9779WdaKill;
+// l9779OutDis
+		case 216809033:
+			return engine->outputChannels.l9779OutDis;
+// l9779WdaDelayMs
+		case -610899460:
+			return engine->outputChannels.l9779WdaDelayMs;
+// l9779WdaOk
+		case -1286079161:
+			return engine->outputChannels.l9779WdaOk;
+// l9779WdaWrong
+		case 326126938:
+			return engine->outputChannels.l9779WdaWrong;
+// l9779WdaMiss
+		case -380937975:
+			return engine->outputChannels.l9779WdaMiss;
 // engine
 		case -75965445:
 			return engine->outputChannels.engine;
