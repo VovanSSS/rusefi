@@ -197,6 +197,7 @@ bool EtbController::init(dc_function_e function, DcMotor *motor, pid_s *pidParam
 	m_pedalProvider = pedalProvider;
 
 	m_pid.initPidClass(pidParameters);
+	m_stockRegulator.reset("init");
 
 #if !EFI_UNIT_TEST
 	if (isEtbMode()) {
@@ -223,6 +224,7 @@ int ebtResetCounter;
 void EtbController::reset(const char *reason) {
 	efiPrintf("ETB reset %s", reason);
 	m_shouldResetPid = true;
+	m_stockRegulator.reset(reason);
 	etbTpsErrorCounter = 0;
 	etbPpsErrorCounter = 0;
 #if EFI_UNIT_TEST
@@ -410,6 +412,8 @@ percent_t EtbController2::getThrottleTrim(float rpm, percent_t targetPosition) c
 }
 
 expected<percent_t> EtbController::getOpenLoop(percent_t target) {
+	if (config->etbUseStockRegulator) { etbFeedForward = 0; return etbFeedForward; }
+
 	// Don't apply open loop for idle valve, only real ETB or wastegate
 	switch(m_function){
 		case DC_Throttle1:
@@ -536,6 +540,18 @@ expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t obs
 
 		float dt = m_cycleTimer.getElapsedSecondsAndReset(getTimeNowNt());
 		m_lastPidDtMs = dt * 1000.0f;
+
+		if (config->etbUseStockRegulator) {
+			// NOTE: setOutput() below applies ETB_PERCENT_TO_DUTY (0.01f * x, clamped ±0.9),
+			// so the stock regulator's 125% overdrive is capped to 90% duty here. Acceptable
+			// for this first pass.
+
+			// reference = redundant TPS consensus (average of primary + secondary)
+			SensorType sec = functionToTpsSensorSecondary(m_function);
+			percent_t reference = 0.5f * (observation + Sensor::get(sec).value_or(observation));
+			float batteryV = Sensor::getOrZero(SensorType::BatteryVoltage);
+			return m_stockRegulator.getOutput(target, observation, reference, batteryV);
+		}
 
 		// Normal case - use PID to compute closed loop part
 		return m_pid.getOutput(target, observation, dt);
@@ -913,6 +929,8 @@ void setDefaultEtbParameters() {
 
 	engineConfiguration->etbJamDetectThreshold = 10;
 //	engineConfiguration->etbJamTimeout = 1;
+
+	setDefaultEtbStockParameters();
 }
 
 void onConfigurationChangeElectronicThrottleCallback(engine_configuration_s *previousConfiguration) {

@@ -12,6 +12,7 @@
 
 #include "sensor.h"
 #include "efi_pid.h"
+#include "electronic_throttle_stock.h"
 #include "error_accumulator.h"
 #include "electronic_throttle_generated.h"
 #include "tunerstudio_calibration_channel.h"
@@ -96,6 +97,7 @@ private:
 	SensorType m_positionSensor = SensorType::Invalid;
 	DcMotor *m_motor = nullptr;
 	Pid m_pid;
+	EtbStockRegulator m_stockRegulator;
 	bool m_shouldResetPid = false;
 
 	ErrorAccumulator m_targetErrorAccumulator;
