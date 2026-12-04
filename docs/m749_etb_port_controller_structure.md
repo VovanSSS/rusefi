@@ -91,19 +91,25 @@ rusEFI_duty_percent = −out · 100                        # negate (positive=cl
 
 ### 1.3 The "опора" state
 
-`r` (RAM `0x20001C90`, "reference/opora") is a **slowly-changing position state**, not a
-curve. It is initialized to **0 or 50 % (`0x3200` = 12800 counts)**. Three terms are
-measured relative to it:
+`r` (RAM `0x20001C90`, "reference/opora") is a **memoryless redundant-position
+consensus**, NOT a filtered state. Three terms are measured relative to it:
 
 - I-input axis: `t − r`
 - I2 axis: `r − a`
 - I2-clamp / D-scale axis: `a − r`  (= `−(r − a)`)
 
-> ⚠️ **The exact update law that writes `0x20001C90` is NOT decoded** in the
-> authoritative docs. §1 of the block-diagram doc identifies it as a slowly-changing
-> state and the analog of rusEFI's `etbBiasValues`, but no writer/rate is given. This
-> is the one genuinely open item in this port; §3.2 proposes a concrete, tunable
-> default and §6 flags it for bench validation.
+> ✅ **Resolved 2026-12-04 (disasm).** `FUN_08021920` only READS `r`; it is WRITTEN by
+> `FUN_0808a1b0` (init) and `FUN_0808a5a4` / `FUN_08020420` (runtime). The law is a
+> per-cycle recompute (no LPF, no rate limiter, no time constant):
+>
+>     ch1 = clamp((g135 × (raw1 − rest1)) >> 7, 0, 0x3200)
+>     ch2 = clamp((g136 × (raw2 − rest2)) >> 7, 0, 0x3200)
+>     r   = clamp((ch1 + ch2) / 2, 0, 0x3200)
+>
+> i.e. the average of the two redundant position channels (gain `0x135`/`0x136`, rest
+> offsets). Init = the same law fed with calibration centers `0x1d3…0x1d8`. `0x3200 =
+> 12800` = full scale in controller units. In rusEFI this maps to the redundant TPS
+> consensus `0.5·(tps1 + tps2)` (already available), recomputed each cycle.
 
 ---
 
@@ -169,30 +175,20 @@ private:
 };
 ```
 
-### 3.2 How to represent "опора"
+### 3.2 How to represent "опора" (RESOLVED)
 
-- New **float state** `m_reference` (%). Initialised from `etbStockReferenceInit`
-  (default **50 %** to match the stock `0x3200` init; 0 is the other documented option).
-- Updated each cycle as a **slow first-order LPF of the target**:
+The stock `r` is a **memoryless redundant-position consensus**, not a filtered state:
+each cycle `r = clamp((ch1 + ch2)/2, 0, 0x3200)`, each channel a gain-corrected sensor
+(gain `0x135`/`0x136`, rest offsets). No LPF, no time constant, no rate limiter.
 
-  ```
-  m_reference += K_ref · (target − m_reference)
-  K_ref = dt / etbStockReferenceTau        # dt = 1/500 s
-  ```
-
-  Rationale: `r` is the slowly-moving operating point against which the spring-balance
-  integrators (I via `t−r`, I2 via `r−a`) are centered. Tracking the **target** keeps
-  `t − r → 0` and `r − a → 0` at steady state, so the I path settles on `C_0x139(0)`
-  and I2 stops accumulating — the correct steady-state. Tracking `a` instead would make
-  `r` chase the plate and erase the I2 input; tracking the bias would couple `r` to the
-  (target-indexed) `etbBiasValues` curve and is rejected here.
-
-- **Default `etbStockReferenceTau`**: pick a value large enough that `r` changes slowly
-  relative to the control loop but faster than the warm-up/droop the integrators must
-  correct. A first-pass default of **2.0 s** is proposed; final value is a bench item (§6).
-- **Open item (documented):** the stock's exact writer/rate for `0x20001C90` is unknown.
-  If/when it is decompiled, replace the LPF with the exact law. The structure above is a
-  faithful stand-in: "a new float state, slowly tracking the target".
+rusEFI mapping:
+- `m_reference = 0.5f · (tps1 + tps2)` — the redundant TPS consensus, recomputed each
+  cycle (NOT stored/filtered). The stock's per-channel gain/rest-offset (`0x135`/`0x136`,
+  live rest) is what rusEFI's existing TPS autozero/linearization already provides, so
+  **no new config fields are needed**.
+- Drop the earlier `etbStockReferenceInit` / `etbStockReferenceTau` LPF proposal.
+- `actual` (primary TPS) and `r` (consensus) differ by `0.5·(tps2 − tps1)`, so the I2
+  term (`r − a`) becomes a small redundancy signal — faithful to stock.
 
 ### 3.3 Tables vs scalars — exact config field names, sizes, units, defaults
 
@@ -235,8 +231,7 @@ Shared axes (matches the stock's shared axis descriptors, `m749_etb_port_positio
 | `etbStockUbatGainValues` | 14 | dimensionless Q13 | `0x145` data | 1.19995, 1.19995, 1.19995, 1.15002, 1.15002, 1.11999, 1.08997, 1.06006, 1.04138, 0.94995×5 |
 | `etbStockDutyMax` | scalar | dimensionless | `0x49e` magnitude | 1.25 |
 | `etbStockDutyMin` | scalar | dimensionless | `0x49f` magnitude | 0.046875 |
-| `etbStockReferenceInit` | scalar | % | опора init | 50 (or 0) |
-| `etbStockReferenceTau` | scalar | s | опора LPF τ | 2.0 |
+| *(none)* | — | — | опора = live TPS consensus, memoryless (§3.2) | — |
 
 **FF-scale note:** `0x13c` row 0 = `[9830, 9830, 9830, 9830, 8192, 8192, 8192, 8192,
 8192, 8192, 8192, 8192, 7782, 7351, 6554]` → Q13 `[1.19995, 1.19995, 1.19995, 1.19995,
@@ -252,28 +247,29 @@ at cols 4–5 (`9011=1.09998`, `8602=1.05005`). Use these exact values.
 - **`0x145` Ubat gain** is applied inside `EtbStockRegulator::getOutput`, after the
   `±1.5625` sum clamp, as `out = Σ_clamp · interpolate2d(ub, etbStockUbatGainBins,
   etbStockUbatGainValues)`.
-  - ⚠️ **Interaction with the existing motor-layer compensation:** `TwoPinDcMotor::set`
-    (`dc_motor.cpp:61`) already multiplies duty by a crude linear `14/BatteryVoltage`.
-    Applying `0x145` on top yields **double compensation**. For a faithful port the
-    stock curve should *replace* that linear ratio for the ETB. Phase this as a follow-up
-    flag (`etbDisableMotorVoltageComp` or reuse a board hook); for the first pass document
-    the double-compensation and gate it off on the M74.9 board so `0x145` is the sole
-    compensation. Do **not** remove the motor-layer ratio globally — it serves wastegate /
-    idle-valve / stepper paths.
-- **Duty magnitude clamp `[0x49f, 0x49e]`** is applied in `getOutput` as
-  `out = sign(out) · clamp(|out|, etbStockDutyMin, etbStockDutyMax)`. This is a
-  **minimum-magnitude + saturation** clamp (not a disable-to-zero deadzone).
-  - ⚠️ **Reading ambiguity:** the block-diagram doc (§1, line 126) glosses `0x49f` as
-    "`|duty| < 0.047 → 0`" (disable-to-zero), whereas the position-controller doc
-    (§1.13/§1.14) reads it as a magnitude clamp `|duty| ∈ [0.047, 1.25]` with sign
-    preserved (minimum pulse). Prefer the latter for the port; confirm against the
-    disassembly before locking the zero-command edge case (see §6).
-- **Output stage `0x146`/`0x147`** (direction flag, PWM magnitude `1332·|duty|/12800`)
-  are **not ported as config**: rusEFI's `TwoPinDcMotor::set` already handles direction
-  from the sign of `duty` (plus `stepperDcInvertedPins`) and the PWM magnitude from
-  `etbFreq`. The only thing the stock `0x146` direction-select contributes is the sign
-  convention — handled by the single negation below. (`docs/m749_etb_port_pwm_stage.md`
-  is not yet available; revisit this subsection when it lands.)
+  - ✅ **Resolved 2026-12-04 (code review).** The motor-layer term is
+    `firmware/controllers/system/dc_motor.cpp:61`: `duty *= 14 / BatteryVoltage`
+    (reciprocal, referenced to 14 V). It is the ONLY battery term in the ETB path.
+    Applying `0x145` on top = double compensation (net `0x145 × 14/V`; +133 % error at
+    6 V, −22 % at 18 V). **Recommendation (a): keep `0x145` as the SOLE ETB compensation,
+    disable the `14/V` term for the ETB motor only** via a per-motor flag
+    `m_disableVoltageComp` in `TwoPinDcMotor`, set when `etbUseStockRegulator`. Keep
+    `14/V` for wastegate / idle-valve / stepper paths.
+- **Duty clamps `[0x49f, 0x49e]`** (RESOLVED, disasm): two independent SIGNED min/max
+  clamps, one per direction, with the two elements of each array selected by the sign of
+  `duty` (index 1 = positive, index 0 = negative):
+  - `duty > 0 → clamp(duty, +0.047, +1.25)`
+  - `duty < 0 → clamp(duty, −1.25, −0.047)`
+  - `duty = 0 → 0` (explicit branch)
+  So `0x49f` is a **minimum-magnitude anti-stiction floor** (`0 < |duty| < 0.047 → forced
+  to ±0.047`), NOT a disable-to-zero deadzone. In this calibration the two elements are
+  symmetric (`±1.25`, `±0.047`), so collapse to magnitude scalars `etbStockDutyMin/Max`.
+- **Output stage `0x146`/`0x147`** (see `docs/m749_etb_port_pwm_stage.md`): `0x147=1332`
+  is the PWM `ARR+1`; `m = (1332·|duty|)/12800`, `CCR = min(1332, m)`; direction `0x146`
+  = LUT `{1,0}` → `duty<0` ⇒ PB15 high. **Scale factor: stock duty `1.0 ⇔ 64 %` rusEFI
+  duty** (`8192/12800`), so all ported Q13 values scale by ×0.64 to rusEFI duty %. These
+  are **not ported as config** — rusEFI's `TwoPinDcMotor::set` handles direction (sign) +
+  magnitude; only the sign convention (single negation below) and the ×0.64 scale matter.
 
 ### 3.5 Sign convention — exactly where to negate
 
@@ -330,11 +326,8 @@ instead of `ETB_PERCENT_TO_DUTY(outputValue.Value)`. (Alternatively set
 
 ```cpp
 float EtbStockRegulator::getOutput(percent_t t, percent_t a, float ub) {
-    // reference LPF (opora)
-    float dt = 1.0f / ETB_LOOP_FREQUENCY;
-    float kRef = dt / engineConfiguration->etbStockReferenceTau;
-    m_reference += kRef * (t - m_reference);
-    float r = m_reference;
+    // reference = redundant TPS consensus (memoryless, recomputed each cycle)
+    float r = 0.5f * (tps1 + tps2);
 
     float e  = t - a;
     float de = e - m_prevError;
@@ -373,7 +366,7 @@ float EtbStockRegulator::getOutput(percent_t t, percent_t a, float ub) {
 }
 
 void EtbStockRegulator::reset(const char* /*reason*/) {
-    m_reference = engineConfiguration->etbStockReferenceInit;
+    // m_reference is memoryless (recomputed from tps1/tps2), nothing to reset.
     m_prevError = 0;
     m_iState    = 0;
     m_i2Accum   = 0;
@@ -439,8 +432,6 @@ float[ETB_STOCK_UBAT_GAIN_CURVE_SIZE] etbStockUbatGainBins; ...
 float[ETB_STOCK_UBAT_GAIN_CURVE_SIZE] etbStockUbatGainValues; ...
 float etbStockDutyMax; ...
 float etbStockDutyMin; ...
-float etbStockReferenceInit; ...
-float etbStockReferenceTau; ...
 ```
 
 Defaults are populated by a new `setDefaultEtbStockParameters()` (called from
@@ -470,12 +461,9 @@ touched in `electronic_throttle.cpp`/`.h`.
   1. **Sign inversion** — a wrong negation drives the plate the wrong way. Mitigate with
      the direction bench check (§6) and a unit test asserting `getOutput` is negative when
      `t > a` (open command).
-  2. **опора update law unknown** — the LPF is a stand-in; its `τ` and `init` are tuning
-     knobs that may need adjustment. Isolated to `m_reference`.
-  3. **Double Ubat compensation** — `0x145` plus the motor-layer `14/V` ratio. Must be
-     resolved before shipping (gate off the motor-layer ratio on M74.9).
-  4. **Duty deadzone semantics** — `0x49f` as min-magnitude vs disable-to-zero is not yet
-     confirmed in disassembly; a wrong choice causes idle jitter or stiction.
+  2. ~~опора update law unknown~~ ✅ resolved (memoryless TPS consensus, §1.3/§3.2).
+  3. ~~Double Ubat compensation~~ ✅ resolved (disable `14/V` for ETB, keep `0x145`, §3.4).
+  4. ~~Duty deadzone semantics~~ ✅ resolved (two signed min/max clamps, anti-stiction floor, §3.4).
   5. **`etbDutyMax` 125 % overdrive** interacts with `ETB_DUTY_LIMIT 0.9`; ensure the
      stock branch bypasses the 90 % clamp.
 
@@ -496,7 +484,7 @@ touched in `electronic_throttle.cpp`/`.h`.
    `−0.15625` under sustained closing; assert it returns toward 0 when `r < a`.
 5. **Clamps:** assert `Σ` is clamped to `±1.5625`; assert output magnitude ∈
    `[0.047, 1.25]` after Ubat gain; assert Ubat gain moves the output per `0x145`.
-6. **Reset:** `reset()` zeroes state and re-seeds `m_reference = etbStockReferenceInit`.
+6. **Reset:** `reset()` zeroes I/I2/P-history state (no `m_reference` state — it is memoryless).
 
 **Bench (hardware / simulator):**
 
@@ -512,9 +500,8 @@ touched in `electronic_throttle.cpp`/`.h`.
 5. **Regression:** set `etbUseStockRegulator = 0` and confirm the classic PID + bias
    path is byte-for-byte unchanged (existing ETB tests pass).
 
-**Open items to close before considering the port "faithful":**
+**Open items (all three previously-open items are now RESOLVED 2026-12-04):**
 
-- Exact `0x20001C90` (опора) writer/rate — replace the LPF once decompiled.
-- `0x49f` deadzone semantics (min-magnitude vs disable-to-zero) from disassembly.
-- `docs/m749_etb_port_pwm_stage.md` — reconcile `0x146`/`0x147`/`0x49e`/`0x49f` against
-  the rusEFI driver once written.
+- ✅ опора law = memoryless redundant TPS consensus (§1.3, §3.2).
+- ✅ `0x49f` = two signed min/max clamps, anti-stiction floor, not disable-to-zero (§3.4).
+- ✅ `0x146`/`0x147`/PWM stage + the `×0.64` scale — `docs/m749_etb_port_pwm_stage.md`.
