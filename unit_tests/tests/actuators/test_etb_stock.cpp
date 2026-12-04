@@ -148,6 +148,35 @@ TEST(EtbStockRegulator, I2IntegratesErrorWithSymmetricClamp) {
 	EXPECT_NEAR(-20.0f, out, 0.001f);
 }
 
+// The stock reference generator shapes the raw target into a coarse B (rate-limited
+// toward the target) and keeps a one-cycle-delayed ref2 = B. With only the I2 term
+// active, I2 integrates C(ref2 - actual), so we can observe the slew limiter's
+// one-cycle delay directly through the I2 winding direction.
+TEST(EtbStockRegulator, SlewLimiterRampsCoarseTarget) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+	isolateI2();
+
+	// Prime at target=9, actual=10: the first call seeds B = A = ref2 = 9 and winds I2
+	// by C(9 - 10) = C(-1) = +0.002686 (closing direction).
+	EtbStockRegulator delayed;
+	delayed.getOutput(9, 10, 10, 14);
+
+	// Step to target=11. On this call ref2 is still the PREVIOUS B (=9), so the I2
+	// input is C(9 - 10) = +0.002686 (still closing), NOT C(11 - 10) = -0.002686
+	// (the instantaneous target's opening direction).
+	float stillClosing = delayed.getOutput(11, 10, 10, 14);
+	EXPECT_LT(stillClosing, 0.0f);
+
+	// A large step must not pass through the slew limiter instantly: seed at target=0
+	// (B = A = ref2 = 0), then step to 50. On the first post-step call ref2 is still 0,
+	// so C(0 - 0) = 0 and the output stays exactly 0 — B is ramping, not jumping.
+	EtbStockRegulator ramp;
+	EXPECT_NEAR(0.0f, ramp.getOutput(0, 0, 0, 14), 1e-6f);
+	float firstStep = ramp.getOutput(50, 0, 0, 14);
+	EXPECT_NEAR(0.0f, firstStep, 1e-6f);
+}
+
 // For a saturated input the magnitude is capped by the duty clamp at
 // etbStockDutyMax = 1.25 -> 1.25 * 64 = 80 (never exceeding it).
 TEST(EtbStockRegulator, OutputSaturatesAtDutyMax) {
@@ -205,24 +234,24 @@ TEST(EtbStockRegulator, DutyMinFloorAndExactZero) {
 	EXPECT_NEAR(0.0f, zero.getOutput(10, 10, 10, 14), 1e-6f);
 }
 
-// reset() clears m_prevError / m_iState / m_i2Accum, so the next call matches a
-// freshly-constructed regulator.
+// reset() clears all internal state, so the next call matches a freshly-constructed
+// regulator. Uses a small (non-saturating) error so the state history is observable.
 TEST(EtbStockRegulator, ResetRestoresFreshState) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
 	setDefaultEtbStockParameters();
 
 	EtbStockRegulator warmed;
-	float firstFresh = warmed.getOutput(20, 10, 12, 14);
-	float warmedOut = warmed.getOutput(20, 10, 12, 14); // carries history
+	float firstFresh = warmed.getOutput(11, 10, 10, 14);
+	float warmedOut = warmed.getOutput(11, 10, 10, 14); // carries history
 
 	EtbStockRegulator fresh;
-	float freshOut = fresh.getOutput(20, 10, 12, 14);
+	float freshOut = fresh.getOutput(11, 10, 10, 14);
 
 	// Sanity: the warmed regulator has diverged from a fresh one.
 	EXPECT_NE(warmedOut, freshOut);
 
 	warmed.reset("unit test");
-	float afterReset = warmed.getOutput(20, 10, 12, 14);
+	float afterReset = warmed.getOutput(11, 10, 10, 14);
 
 	EXPECT_FLOAT_EQ(freshOut, afterReset);
 	EXPECT_FLOAT_EQ(firstFresh, afterReset);

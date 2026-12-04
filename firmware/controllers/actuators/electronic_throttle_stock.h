@@ -21,6 +21,12 @@ private:
 	float m_iState = 0;      // I = first-order LPF of curve(t - r)
 	float m_i2Accum = 0;     // I2 accumulator: integrates (ref2 - actual), symmetric clamp
 	float m_ref2 = 0;        // one-cycle-delayed target (stock ref2, RAM 0x20001CBC)
+
+	// Stock target slew-rate limiter (0x149/0x14a reference generator) state.
+	float m_targetB = 0;         // coarse rate-limited target B
+	float m_targetA = 0;         // fine rate-limited target A
+	float m_prevRawTarget = 0;   // previous raw target (for the C scalar)
+	bool  m_slewInitialized = false; // first-call init
 };
 
 void setDefaultEtbStockParameters();

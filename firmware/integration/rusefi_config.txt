@@ -2119,6 +2119,10 @@ float[TMF_RATIO_SIZE x TMF_SIZE] tmfTable;;"", 1, 0, 0, 255, 2
 		float[ETB_STOCK_UBAT_GAIN_CURVE_SIZE] etbStockUbatGainValues;stock ETB battery-voltage gain values;"", 1, 0, 0.5, 1.5, 4
 		float etbStockDutyMax;stock ETB maximum duty cycle;"", 1, 0, 0, 2, 4
 		float etbStockDutyMin;stock ETB minimum duty cycle;"", 1, 0, 0, 1, 4
+		float etbStockSlewStepCoarse;stock ETB target slew step (coarse, away from stop);"%", 1, 0, 0, 20, 3
+		float etbStockSlewStepFine;stock ETB target slew step (fine, toward stop);"%", 1, 0, 0, 2, 4
+		float etbStockSlewClosedThresh;stock ETB target slew closed-stop threshold;"%", 1, 0, 0, 10, 3
+		float etbStockSlewOpenThresh;stock ETB target slew open-stop threshold;"%", 1, 0, 0, 100, 3
 
         int8_t[ETB_BIAS_CURVE_LENGTH] dcWastegateBiasBins;target Wastegate value, 0 to 100%;"target DC position", 1, 0, 0, 100, 0
         int16_t[ETB_BIAS_CURVE_LENGTH] autoscale dcWastegateBiasValues;PWM bias, open loop component of PID closed loop control;"DC wastegate duty cycle bias", 0.01, 0, -100, 100, 2

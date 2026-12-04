@@ -9,13 +9,45 @@
 
 float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t reference, float ub) {
 	float r = reference;
-	float e  = target - actual;
-	float de = e - m_prevError;
-	m_prevError = e;
+
+	// ---- Reference generator: shape the raw target into coarse B and fine A ----
+	float rawTarget = target;
+	float stepCoarse   = config->etbStockSlewStepCoarse;
+	float stepFine     = config->etbStockSlewStepFine;
+	float threshClosed = config->etbStockSlewClosedThresh;
+	float threshOpen   = config->etbStockSlewOpenThresh;
+
+	// Stock init FUN_08020f2c seeds A = B = ref2 = rawTarget once.
+	if (!m_slewInitialized) {
+		m_targetB = m_targetA = m_ref2 = m_prevRawTarget = rawTarget;
+		m_slewInitialized = true;
+	}
+	float prevB = m_targetB;
+	float prevA = m_targetA;
+
+	// Coarse stage B: per-cycle step; fine (0.125%) toward the stop, coarse (2.5%) otherwise.
+	float stepUpper = (prevB >= threshOpen)   ? stepFine : stepCoarse;
+	float stepLower = (prevB <= threshClosed) ? stepFine : stepCoarse;
+	float candB = clampF(prevB - stepLower, rawTarget, prevB + stepUpper);
+	// Band-edge crossing (FUN_080216a0): clamp so a cycle can't overshoot the band by > stepFine.
+	bool cross = (candB <= threshClosed && prevB > threshClosed) || (candB >= threshOpen && prevB < threshOpen);
+	float B = cross ? clampF(threshClosed - stepFine, candB, threshOpen + stepFine) : candB;
+
+	// Fine stage A: velocity-matched step min(0x149, C). C = max(3, |Δraw|/2 + 3) counts
+	// = |Δ%|/2 + 0.01171875 % (floor 0.01171875 %).
+	float deltaRaw = fabsf(rawTarget - m_prevRawTarget);
+	float C = maxF(0.01171875f, deltaRaw * 0.5f + 0.01171875f);
+	float stepAUpper = minF((prevA >= threshOpen) ? stepFine : stepCoarse, C);
+	float stepALower = minF((prevA <= threshClosed) ? stepFine : stepCoarse, C);
+	float A = clampF(prevA - stepALower, B, prevA + stepAUpper);
+
+	float e  = rawTarget - actual;   // FF error = raw target
+	float de = (A - actual) - m_prevError;
+	m_prevError = A - actual;        // P uses fine A
 
 	float P = interpolate2d(de, config->etbStockPBins, config->etbStockPValues);
 
-	float iIn = interpolate2d(target - r, config->etbStockIBins, config->etbStockIValues);
+	float iIn = interpolate2d(B - r, config->etbStockIBins, config->etbStockIValues);
 	m_iState += config->etbStockIFilterGain * (iIn - m_iState);
 	float I = m_iState;
 
@@ -34,12 +66,12 @@ float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t
 
 	float ff = interpolate2d(e, config->etbStockFf1Bins, config->etbStockFf1Values)
 	         + interpolate2d(e, config->etbStockFf2Bins, config->etbStockFf2Values);
-	// FF-scale (0x13c): row by sign(e), column = (target - reference) — the SAME axis
+	// FF-scale (0x13c): row by sign(B - actual), column = (B - reference) — the SAME axis
 	// as the I-input (stock 0x16 = B - r), NOT `actual` (absolute position).
-	if (e >= 0) {
-		ff *= interpolate2d(target - r, config->etbStockIBins, config->etbStockFfScalePos);
+	if (B - actual >= 0) {
+		ff *= interpolate2d(B - r, config->etbStockIBins, config->etbStockFfScalePos);
 	} else {
-		ff *= interpolate2d(target - r, config->etbStockIBins, config->etbStockFfScaleNeg);
+		ff *= interpolate2d(B - r, config->etbStockIBins, config->etbStockFfScaleNeg);
 	}
 
 	float sum = clampF(-1.5625f, P + I + I2 + D + ff, 1.5625f);
@@ -49,7 +81,10 @@ float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t
 	else if (out < 0) out = clampF(-config->etbStockDutyMax, out, -config->etbStockDutyMin);
 	else              out = 0;
 
-	m_ref2 = target;   // one-cycle-delayed target for I2/D (stock ref2 = B)
+	m_targetB = B;
+	m_targetA = A;
+	m_ref2 = B;             // one-cycle-delayed B for I2/D (stock ref2 = B)
+	m_prevRawTarget = rawTarget;
 	return -out * 64.0f;   // sign flip (positive=OPEN) + stock 1.0 -> 64% rusEFI duty
 }
 
@@ -58,6 +93,10 @@ void EtbStockRegulator::reset(const char*) {
 	m_iState = 0;
 	m_i2Accum = 0;
 	m_ref2 = 0;
+	m_targetB = 0;
+	m_targetA = 0;
+	m_prevRawTarget = 0;
+	m_slewInitialized = false;
 }
 
 void setDefaultEtbStockParameters() {
@@ -157,4 +196,9 @@ void setDefaultEtbStockParameters() {
 	copyArray(config->etbStockUbatGainValues, ubatGainValues);
 	config->etbStockDutyMax = 1.25f;
 	config->etbStockDutyMin = 0.046875f;
+
+	config->etbStockSlewStepCoarse   = 2.5f;
+	config->etbStockSlewStepFine     = 0.125f;
+	config->etbStockSlewClosedThresh = 2.0f;
+	config->etbStockSlewOpenThresh   = 45.0f;
 }
