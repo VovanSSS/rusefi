@@ -94,6 +94,20 @@ firmware/config/boards/m74_9/compile_m74_9.sh
   e.g. rusefi_app.srec) REMAINS the supported update route on the car: the
   bootloader's FlashWriteChecksum erases the 0x080FF000 CRC sector and writes
   the OEM CRC itself (commit 836e69a5b66, car-verified).
+- Single-board config regeneration (faster than the all-43-boards `gen_config.sh`):
+  `cd firmware && bash gen_config_board.sh config/boards/m74_9 m74_9` regenerates
+  only `controllers/generated/{rusefi_generated,engine_configuration_generated_structures,
+  signature}_m74_9.*` + `tunerstudio/generated/rusefi_m74_9.ini` + re-stamps `21129.msq`.
+  It does NOT rebuild the RAM disk image. The ECU serves its `.ini` to the console/TunerStudio
+  from the RAM disk (`hw_layer/mass_storage/ramdisk_image*.h`, the `.ini` is 7z-compressed
+  inside it), and that image is gated by `firmware/.ramdisk-sentinel`. So after an
+  `tunerstudio.template.ini` / `rusefi_config.txt` edit + single-board gen you MUST
+  `rm -f firmware/.ramdisk-sentinel` and rebuild (`compile_m74_9.sh`), or the flashed ECU
+  keeps serving the stale `.ini`.
+- Config fields appended after `etbBiasValues` in `rusefi_config.txt` land in
+  `persistent_config_s` (NOT `engine_configuration_s`); access them via the global
+  `config->`, not `engineConfiguration->`. A new `.cpp` under `firmware/controllers/` must be
+  added to `firmware/controllers/controllers.mk` (`CONTROLLERS_SRC_CPP`).
 
 ### m74_9 OEM rollback + UDS identify (landed 2026-10-02, see docs/report.md 2026-10-02 (5)+(6))
 
@@ -837,6 +851,11 @@ Boards built with `HAL_USE_USB_CDC_2` (uaefi pro, purple-gateway) expose an SLCA
 ### USB Mass Storage SCSI (known Wireshark false-positive)
 
 When sniffing the ECU's USB link, Wireshark flags the SCSI `Mode Sense(6)` (opcode 0x1a) replies as *"Malformed Packet: SCSI: length of contained item exceeds length of containing item."* This is **not** bad wire data. The reply is a valid but *short* Caching mode page (page code 0x08, `PageLength = 0x0a`) instead of the SBC-2 mandated 0x12; Wireshark's dissector decodes the full 20-byte caching-page layout, overruns the buffer, and raises the exception. Windows accepts the reply and the device works. The response is hardcoded in the ChibiOS-Contrib USB-MSD SCSI target (`os/hal/src/hal_usb_msd.c`, a submodule usually not checked out), used by `firmware/hw_layer/mass_storage/mass_storage_device.cpp`. Treat it as cosmetic unless a host actually rejects it.
+
+### Console .ini resolution / cache ("no dialog on connect, dialog when opening .msq")
+
+The rusEFI console resolves the TunerStudio `.ini` by the ECU's signature in this order
+(`RealIniFileProvider.findAutomaticIni`): (1) `IniFileReader.INI_FILE_PATH` = `System.getProperty("ini_file_path", "..")` = the console's PARENT dir; (2) the current dir `.`; (3) the local cache `~/.rusEFI/ini_database/<hash>.ini` or a rusefi.com download; (4) TunerStudio's own cache `~/.efiAnalytics/TunerStudio/config/ecuDef/`. A stale `<board>.ini` left in the parent/home dir (e.g. `~/rusefi_m74_9.ini` from an older branch) is matched FIRST and shadows the freshly generated one — the classic symptom is a new TS dialog/menu showing when opening a `.msq` but missing on ECU connect. Fix: delete the stale `~/<board>.ini` + `~/.rusEFI/ini_database/*.ini` + `~/.efiAnalytics/TunerStudio/config/ecuDef/*<board>*.ini`, place the fresh `.ini` where the console looks, and reflash so the ECU reports the matching signature.
 
 ### CDC console and MSD share ONE composite USB device — SD mode switch can drop the console link
 
