@@ -63,18 +63,18 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    TGT["target_pos (param_2)"] --> CLAMP["Ограничение цели<br/>кривые 0x149 / 0x14a"]
-    ACT["actual_pos (param_1)"] --> ERR["ошибка = target − actual"]
-    CLAMP --> ERR
+    TGT["rawTarget (param_2)"] --> CLAMP["B/A slew-limiter 0x149/0x14a<br/>B: грубый (2.5%/0.125% за цикл)<br/>A: тонкий min(0x149, C)"]
+    ACT["actual_pos (param_1)"] --> ERR["ошибка (FF) = rawTarget − actual"]
+    TGT --> ERR
     ERR --> AX18["ось 0x18 (FF2)"]
     ERR --> AX17["ось 0x17 (FF1)"]
 
-    REF["опора (DAT_08021d2c)"] --> D1["target − опора"]
+    REF["опора (DAT_08021d2c)"] --> D1["B − опора"]
     REF --> D2["actual − опора"]
     D1 --> AX16["ось 0x16 (I-вход)"]
     D2 --> AX15["ось 0x15 (I2-кламп)"]
 
-    PREV["пред. ошибка (DAT_08021d30)"] --> DE["(target−actual) − пред.ошибка"]
+    PREV["пред. ошибка (DAT_08021d30)"] --> DE["(A−actual) − пред.ошибка"]
     DE --> AX19["ось 0x19 (P)"]
 
     REF2["пред. таргет ref2 (RAM 0x20001CBC)"] --> ERR2["ref2 − actual (ошибка)"]

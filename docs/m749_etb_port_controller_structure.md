@@ -29,13 +29,15 @@ Notation:
 
 | symbol | meaning | unit |
 |---|---|---|
-| `t` | target position | % |
+| `t` (rawTarget) | raw target position from the torque model (RAM `0x20003CF4`, function `param_2`) | % |
+| `B` | **coarse** rate-limited target (RAM `0x20001CBA`) | % |
+| `A` | **fine** rate-limited target (RAM `0x20001CB8`) | % |
+| `ref2` | previous-cycle `B` (RAM `0x20001CBC`) | % |
 | `a` | actual position = redundant consensus `0.5·(ch1+ch2)` (RAM `0x20003CEA`) | % |
 | `r` | **опора** — reference position = the SAME consensus, separate writer (RAM `0x20001C90`) | % |
-| `ref2` | previous-cycle target `B` (RAM `0x20001CBC`) | % |
-| `e = t − a` | error | % |
-| `prev_e` | previous-cycle error (state, RAM `0x20000D30` predecessor) | % |
-| `Δe = e − prev_e` | change of error | % |
+| `e = t − a` | raw error (FF input) | % |
+| `prev_e` | previous-cycle fine error `(A − a)` (RAM `0x20001C8C`) | % |
+| `Δe = (A − a) − prev_e` | change of fine error (P input) | % |
 | `ub` | battery voltage | V |
 
 ### 1.1 Per-term equations
@@ -45,16 +47,17 @@ All term outputs are **dimensionless Q13 values** in the **stock sign convention
 `S_id(row, col)` denotes the indexed (2×16) table `id`.
 
 ```
-P    = C_0x141(Δe)                                  # "damping"; axis Δe (12 pts)
-Iin  = C_0x139(t − r)                               # axis (t − r) (16 pts)
+P    = C_0x141( (A − a) − prev_e )                  # "damping"; axis Δe (12 pts), on the FINE target A
+Iin  = C_0x139(B − r)                               # axis (B − r) (16 pts), on the COARSE target B
 I    = i_prev + K_0x13a · (Iin − i_prev)            # 1st-order LPF, K = 0x13a = 0.60
 I2in = C_0x13e(ref2 − a)                            # axis (ref2 − a) = previous-target error (12 pts)
 I2cl = C_0x13f(a − r)                               # axis (a − r) (12 pts, all 1.0)
 I2   = clamp( i2_prev + I2in · I2cl ,  min=0x140[0], max=0x140[1] )
      = clamp( i2_prev + I2in · I2cl ,  min=−0.3125,  max=+0.3125 )   # symmetric
 D    = C_0x142(ref2 − a) · C_0x143(a − r)             # positional term, NOT a derivative; all-zero → disabled
-FF   = ( C_0x13b(e) + C_0x13d(e) ) · S_0x13c(sign(e), t − r)
-                                                   # FF1 error ±10%, FF2 error ±1%, FF-scale 2×16 (sign × (target−consensus))
+FF   = ( C_0x13b(e) + C_0x13d(e) ) · S_0x13c(sign(B − a), B − r)
+                                                   # FF1 error ±10%, FF2 error ±1%, FF-scale 2×16 (sign × (B−consensus));
+                                                   # note: e = rawTarget − a (raw, unshaped), not A/B.
 
 Σ       = P + I + I2 + D + FF
 Σ_clamp = clamp( Σ , −0x3200/8192 , +0x3200/8192 )   # = ±1.5625
@@ -70,9 +73,9 @@ rusEFI_duty_percent = −out · 100                        # negate (positive=cl
 
 ### 1.2 Key structural points
 
-1. **"P" is a damping term, not proportional.** Its input is `Δe = (t−a) − prev_e`,
-   i.e. the *change* of error. It is an odd function (±0.547 at ±3.56 %) with a dead
-   band at |Δe| ≤ 0.0625 %.
+1. **"P" is a damping term, not proportional.** Its input is `Δe = (A−a) − prev_e`,
+   i.e. the *change* of the FINE error (against the rate-limited target `A`, §1.4). It is
+   an odd function (±0.547 at ±3.56 %) with a dead band at |Δe| ≤ 0.0625 %.
 2. **"I" is a first-order LPF, not a pure integrator.** `y = y_prev + 0.60·(x − y_prev)`.
    It is *bounded by its own input curve* `0x139` (output range ±0.375), so it cannot
    wind up arbitrarily — there is no explicit I clamp.
@@ -122,6 +125,90 @@ consensus**, NOT a filtered state. Two terms are measured relative to it:
 > `Sensor::get(Tps1)`. The "slowly-moving learned hold" mentioned elsewhere is a
 > *different* one-shot autozero latch (RAM `0x20001C16`/`0x20001C18`), not the опора.
 
+### 1.4 Target reference generator (slew-rate limiter, `A`/`B`/`ref2`)
+
+Before any PID term is computed, `FUN_08021920` shapes the raw torque-model target
+(`rawTarget`, `param_2`, RAM `0x20003CF4`) into a **family of differently-filtered
+references**, each matched to the control action that consumes it. This is a two-stage
+**slew-rate limiter** — not a filter and not a fixed min/max clamp.
+
+**Why it exists.** This is a **position-setpoint** slew limiter, **not a pedal filter** —
+the pedal signal is far upstream (pedal → torque model → airflow → position setpoint). The
+*position setpoint* (`rawTarget`) can still step abruptly (fast torque demand), which would
+make the error-indexed FF slam the plate and excite overshoot/jerk, especially near the
+mechanical stops. The reference generator limits how fast the *commanded* target may move
+per 2 ms cycle, so the plate approaches its target smoothly; a separate one-cycle-delayed
+copy (`ref2`) feeds the I2/D terms.
+
+**States** (all s16, `% = raw/256`, full scale `25600 = 100 %`):
+
+| state | RAM | meaning |
+|---|---|---|
+| `B` (coarse) | `0x20001CBA` | coarse rate-limited target |
+| `A` (fine) | `0x20001CB8` | fine rate-limited target |
+| `ref2` | `0x20001CBC` | one-cycle-delayed `B` |
+| `C` | `0x20003CCC` | dynamic fine-slew scalar (runtime, §below) |
+| `mode` | `0x20001C30` | mode byte; the limiter is active only when `mode == 2` |
+
+**Calibration** (indexed scalar arrays, read by `FUN_08004978(group, id, idx)`):
+
+| ID | data | decoded (`% = raw/256`) | role |
+|---|---|---|---|
+| `0x149` | `{640, 32}` | `{2.5%, 0.125%}` | slew step: idx 0 = coarse (2.5%), idx 1 = fine (0.125%) |
+| `0x14a` | `{512, 11520}` | `{2.0%, 45.0%}` | band thresholds: idx 0 = closed (2%), idx 1 = open (45%) |
+
+**Coarse stage — `B`.** Each cycle `B` moves toward `rawTarget` by no more than a per-cycle
+step chosen by which band `B` currently sits in:
+
+```
+step_upper = 0x149[ B >= 0x14a[1] ]      # 0.125% when B >= 45%, else 2.5%
+step_lower = 0x149[ B <= 0x14a[0] ]      # 0.125% when B <= 2%,  else 2.5%
+cand       = clamp(rawTarget, B − step_lower, B + step_upper)
+B          = cand                         # unless the band edge is crossed (below)
+```
+
+The fine step (`0.125%`) applies **toward the stop** (closing when near-closed, opening when
+near-open); the coarse step (`2.5%`) applies in the mid-range and away from the stop. When
+`cand` crosses one of the thresholds `2%`/`45%` (detected by `FUN_080216a0`), `B` is instead
+clamped to the hard band-edge window `[1.875%, 45.125%]` (`0x14a ∓ 0x149[1]`), so a single
+cycle cannot overshoot the band boundary by more than `0.125%`.
+
+**Fine stage — `A`.** `A` tracks `B` with an even tighter, *velocity-matched* step:
+
+```
+A_upper = A + min( 0x149[ A >= 0x14a[1] ], C )
+A_lower = A − min( 0x149[ A <= 0x14a[0] ], C )
+A       = clamp(B, A_lower, A_upper)
+```
+
+`C` (RAM `0x20003CCC`) is computed every cycle by the torque/idle chain
+(`FUN_0802a54e` @ `0x0802B7D8`) from the raw target's own per-cycle motion:
+`C = max(3, floor(|ΔrawTarget|/2) + 3)`. So `C` grows with setpoint speed and collapses to a
+floor of `3` counts (≈0.0117%) when the target is stationary. `A`'s step is therefore
+`min(0x149, C)`: tight (≈0.012%) when the setpoint is still, but loose enough (capped by
+`0x149`) to track a fast-moving setpoint without a large fixed lag.
+
+**Mode gate.** Both stages are bypassed when `mode != 2` (`B = rawTarget`, `A = B`). `mode`
+(`0x20001C30`, written by `FUN_080216e8`) is `2` in normal ETB position control, so the
+slew limiter is active only in normal running (not limp/emergency or other modes).
+
+**Per-term reference split** (the point of having four references):
+
+| term (curve) | input | source |
+|---|---|---|
+| FF1 `0x13b`, FF2 `0x13d` | `rawTarget − actual` | raw (instant feed-forward) |
+| I-input `0x139` | `B − r` | coarse (integrates the real error) |
+| P `0x141` | `(A − actual) − prev_e` | fine (damping on the smoothed trajectory, no derivative-kick) |
+| I2 `0x13e`, D `0x142` | `ref2 − actual` | one-cycle-delayed `B` |
+| I2-clamp `0x13f`, D-scale `0x143` | `actual − r` | consensus (not a target) |
+| FF-scale `0x13c` | column `B − r`, row `sign(B − actual)` | coarse |
+
+So FF responds instantly (raw), I integrates the real error (coarse), P damps the smoothed
+trajectory (fine), and I2/D use the one-cycle-delayed reference. **In the current rusEFI
+port this generator is not yet implemented** — `ref2` is latched to the raw target
+(`m_ref2 = target`), which is sufficient to fix the steady-state flap; the slew limiter is
+a separate follow-up for transient smoothness.
+
 ---
 
 ## 2. Map to rusEFI concepts + what is MISSING
@@ -143,6 +230,7 @@ rusEFI's current ETB regulator is:
 | I2 (`0x13e`/`0x13f`/`0x140`) | none (single integrator) | **second integrator on `ref2−a`, symmetric clamp ±0.3125** |
 | D (`0x142`×`0x143`) | `etb.dFactor·(error−prev)/dt` (real derivative) | stock "D" is positional & disabled — replace semantics |
 | FF (`0x13b`+`0x13d`, `0x13c`) | `etbBiasValues` (target-indexed) | **error-indexed FF** + **sign×(target−consensus) scale** |
+| target reference generator (`0x149`/`0x14a`, `A`/`B`/`ref2`) | none (raw target fed to every term) | **two-stage slew limiter** (§1.4) — not yet ported |
 | Ubat out-gain (`0x145`) | crude `14/V` ratio in `TwoPinDcMotor::set` (linear) | **nonlinear Ubat gain curve** at the regulator output |
 | опора (`r`) + `ref2` | none (bias is a curve, not a state) | **`ref2` = previous-target state** (`r` is memoryless consensus — no field) |
 | duty clamps (`0x49e`/`0x49f`) | `etb.maxValue/minValue` + `ETB_DUTY_LIMIT 0.9` | **magnitude clamp [0.047, 1.25]** with overdrive to 125 % |

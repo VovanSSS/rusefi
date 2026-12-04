@@ -368,6 +368,35 @@ Role: converts the controller duty into PWM magnitude:
 
 ---
 
+### 1.17 slew step — `0x149` (target reference generator, from `FUN_08021920`)
+
+- type **scalar** (indexed), N = **2**, Q = **13**
+- `desc=0x080464D0`, `data=0x080656BC`
+
+| index | DATA raw | X (%) = raw/256 | meaning |
+|---|---|---|---|
+| 0 | 640 | 2.5 | coarse slew step (mid-range / away from stop) |
+| 1 | 32 | 0.125 | fine slew step (toward the stop) |
+
+Per-cycle target slew limit, selected by the band thresholds `0x14a` (§1.18).
+
+### 1.18 slew threshold — `0x14a` (target reference generator, from `FUN_08021920`)
+
+- type **scalar** (indexed), N = **2**, Q = **13**
+- `desc=0x080464DC`, `data=0x080656C0`
+
+| index | DATA raw | X (%) = raw/256 | meaning |
+|---|---|---|---|
+| 0 | 512 | 2.0 | closed-stop band threshold |
+| 1 | 11520 | 45.0 | open-stop band threshold |
+
+These pick which `0x149` step applies: near the stops (≤2% or ≥45%) the target moves at
+the fine `0.125%/cycle`, otherwise at the coarse `2.5%/cycle`. A band-edge crossing clamps
+the target to `[1.875%, 45.125%]` (`0x14a ∓ 0x149[1]`). See
+`m749_etb_port_controller_structure.md` §1.4 for the full A/B/ref2 state machine.
+
+---
+
 ## 2. Verification against known raw list
 
 Every DATA value matches the provided known-raw list (Q13, `÷8192`).
