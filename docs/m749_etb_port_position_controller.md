@@ -468,7 +468,7 @@ rusEFI ETB primitives (see `firmware/controllers/actuators/electronic_throttle.c
 4. **Axis `step` field is a search hint, not the data scale.** The physical scale
    is derived from the declared FF ranges (25600 = 100 %) and the battery ADC
    (820 counts/V).
-5. **Target slew-rate limiter `0x149`/`0x14a`** (separate pre-stage, NOT yet ported):
+5. **Target slew-rate limiter `0x149`/`0x14a`** (separate pre-stage, now ported):
    `B = clamp(rawTarget, B−L, B+L)` with `L = ±2.5%/cycle` for `2% < pos < 45%`, else
    `±0.125%/cycle`; `0x149 = {640, 32} = {2.5%, 0.125%}`, `0x14a = {512, 11520} =
    {2%, 45%}`. `ref2` (prev target) is the limiter output feeding the I2/D axis.

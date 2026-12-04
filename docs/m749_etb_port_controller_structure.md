@@ -204,14 +204,20 @@ slew limiter is active only in normal running (not limp/emergency or other modes
 | FF-scale `0x13c` | column `B − r`, row `sign(B − actual)` | coarse |
 
 So FF responds instantly (raw), I integrates the real error (coarse), P damps the smoothed
-trajectory (fine), and I2/D use the one-cycle-delayed reference. **In the current rusEFI
-port this generator is not yet implemented** — `ref2` is latched to the raw target
-(`m_ref2 = target`), which is sufficient to fix the steady-state flap; the slew limiter is
-a separate follow-up for transient smoothness.
+trajectory (fine), and I2/D use the one-cycle-delayed reference. **This generator is now
+implemented** in `EtbStockRegulator::getOutput` (`firmware/controllers/actuators/electronic_throttle_stock.cpp`):
+coarse `B` and fine `A` are produced every cycle from `rawTarget`, `ref2` is the
+one-cycle-delayed `B`, and the four calibration scalars are exposed in the TS dialog
+(`etbStockSlewStepCoarse` / `etbStockSlewStepFine` / `etbStockSlewClosedThresh` /
+`etbStockSlewOpenThresh`, defaults 2.5 / 0.125 / 2.0 / 45.0). `C` is computed inside the
+regulator from `|ΔrawTarget|` — the stock computes it upstream in the torque/idle chain
+(`FUN_0802a54e`), the port computes the position-controller-local equivalent. The stock
+`mode == 2` gate is intentionally omitted: the regulator runs only in normal position
+control, where the limiter is always active.
 
 ---
 
-## 2. Map to rusEFI concepts + what is MISSING
+## 2. Map to rusEFI concepts + what is now ported
 
 rusEFI's current ETB regulator is:
 
@@ -223,20 +229,24 @@ rusEFI's current ETB regulator is:
 - `setOutput` scales via `ETB_PERCENT_TO_DUTY(x) = clampF(±0.9, 0.01·x)` and drives
   `TwoPinDcMotor::set()`.
 
-| Stock term | rusEFI equivalent today | MISSING in rusEFI |
-|---|---|---|
-| P by Δe (`0x141`) | `etb.pFactor · error` (proportional, not damping) | **P-by-Δe** (damping curve) — the entire input axis is different |
-| I as LPF (`0x139`+`0x13a`) | `iTerm += iFactor·dt·error` (pure integrator) | **I-as-LPF** with a *curve* input `C_0x139(t−r)`, not error |
-| I2 (`0x13e`/`0x13f`/`0x140`) | none (single integrator) | **second integrator on `ref2−a`, symmetric clamp ±0.3125** |
-| D (`0x142`×`0x143`) | `etb.dFactor·(error−prev)/dt` (real derivative) | stock "D" is positional & disabled — replace semantics |
-| FF (`0x13b`+`0x13d`, `0x13c`) | `etbBiasValues` (target-indexed) | **error-indexed FF** + **sign×(target−consensus) scale** |
-| target reference generator (`0x149`/`0x14a`, `A`/`B`/`ref2`) | none (raw target fed to every term) | **two-stage slew limiter** (§1.4) — not yet ported |
-| Ubat out-gain (`0x145`) | crude `14/V` ratio in `TwoPinDcMotor::set` (linear) | **nonlinear Ubat gain curve** at the regulator output |
-| опора (`r`) + `ref2` | none (bias is a curve, not a state) | **`ref2` = previous-target state** (`r` is memoryless consensus — no field) |
-| duty clamps (`0x49e`/`0x49f`) | `etb.maxValue/minValue` + `ETB_DUTY_LIMIT 0.9` | **magnitude clamp [0.047, 1.25]** with overdrive to 125 % |
+| Stock term | `EtbStockRegulator` implementation (ported) |
+|---|---|
+| P by Δe (`0x141`) | `P = interpolate2d((A−actual)−prev_e, etbStockPBins/PValues)` — damping curve |
+| I as LPF (`0x139`+`0x13a`) | `iIn = interpolate2d(B−r, etbStockIBins/IValues)`; `m_iState += etbStockIFilterGain·(iIn−m_iState)` |
+| I2 (`0x13e`/`0x13f`/`0x140`) | `m_i2Accum += interpolate2d(ref2−actual, I2)·interpolate2d(actual−r, I2Clamp)`; clamp ±0.3125 |
+| D (`0x142`×`0x143`) | `interpolate2d(ref2−actual, D)·interpolate2d(actual−r, DScale)` (data all-zero in this calib) |
+| FF (`0x13b`+`0x13d`, `0x13c`) | `(FF1(e)+FF2(e))·FFscale(sign(B−actual), B−r)` |
+| target reference generator (`0x149`/`0x14a`, `A`/`B`/`ref2`) | two-stage slew limiter (§1.4) — coarse `B`, fine `A`, `ref2` |
+| Ubat out-gain (`0x145`) | `out = Σ·interpolate2d(ub, etbStockUbatGain…)`; motor `14/V` disabled for ETB (`setDisableVoltageCompensation`) |
+| опора (`r`) + `ref2` | `r` = memoryless TPS consensus (passed in); `ref2 = m_ref2` (one-cycle-delayed `B`) |
+| duty clamps (`0x49e`/`0x49f`) | signed magnitude clamp `[±0.046875, ±1.25]` (125 % overdrive) |
 
-Also missing: the **sign convention** is opposite. Stock signed duty is *positive = close*;
-rusEFI is *positive = open* (`DcMotor::set` `+1 = forward`, `isOpenDirection()` = `m_value ≥ 0`).
+Sign convention: stock signed duty is *positive = close*; rusEFI is *positive = open*.
+`EtbStockRegulator::getOutput` negates once at the boundary (`return −out·64`).
+
+The position controller `FUN_08021920` is therefore fully ported behind `etbUseStockRegulator`.
+What remains upstream is the throttle flow model and the pedal→torque/idle chain — see the
+phases in `m749_etb_tables_migration_plan.md`.
 
 ---
 
@@ -286,8 +296,8 @@ rusEFI mapping:
   The stock's per-channel gain/rest-offset (`0x135`/`0x136`, live rest) is what rusEFI's
   existing TPS autozero/linearization already provides, so **no new config fields are needed**.
 - `ref2 = m_ref2` — previous-cycle target `B` (RAM `0x20001CBC`); the I2/D axis input
-  (`ref2 − actual`). The slew-rate limiter (`0x149`/`0x14a`) is NOT yet ported, so
-  `ref2` is the raw previous target.
+  (`ref2 − actual`). The slew-rate limiter (`0x149`/`0x14a`) is implemented (§1.4), so
+  `ref2` is the limiter's one-cycle-delayed coarse output `B`.
 - Drop the earlier `etbStockReferenceInit` / `etbStockReferenceTau` LPF proposal.
 
 ### 3.3 Tables vs scalars — exact config field names, sizes, units, defaults
@@ -426,57 +436,79 @@ instead of `ETB_PERCENT_TO_DUTY(outputValue.Value)`. (Alternatively set
 ### 3.7 `EtbStockRegulator::getOutput` pseudocode
 
 ```cpp
-float EtbStockRegulator::getOutput(percent_t t, percent_t a, float ub) {
-    // reference = redundant TPS consensus (memoryless, recomputed each cycle)
-    float r = 0.5f * (tps1 + tps2);
+float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t reference, float ub) {
+    float r = reference;   // memoryless redundant TPS consensus, passed in by the caller
 
-    float e  = t - a;
-    float de = e - m_prevError;
-    m_prevError = e;
+    // ---- Target reference generator (slew limiter 0x149/0x14a, §1.4) ----
+    float rawTarget = target;
+    float stepCoarse = cfg->etbStockSlewStepCoarse, stepFine = cfg->etbStockSlewStepFine;
+    float threshClosed = cfg->etbStockSlewClosedThresh, threshOpen = cfg->etbStockSlewOpenThresh;
+    if (!m_slewInitialized) {
+        m_targetB = m_targetA = m_ref2 = m_prevRawTarget = rawTarget;
+        m_slewInitialized = true;
+    }
+    float prevB = m_targetB, prevA = m_targetA;
 
-    // ref2 = previous-cycle target (slew-limiter 0x149/0x14a NOT yet ported → raw target)
-    float ref2 = m_ref2;
+    // coarse B: fine step (0.125%) toward the stop, coarse (2.5%) otherwise
+    float stepUpper = (prevB >= threshOpen)   ? stepFine : stepCoarse;
+    float stepLower = (prevB <= threshClosed) ? stepFine : stepCoarse;
+    float candB = clampF(prevB - stepLower, rawTarget, prevB + stepUpper);
+    bool cross = (candB <= threshClosed && prevB > threshClosed)
+              || (candB >= threshOpen   && prevB < threshOpen);
+    float B = cross ? clampF(threshClosed - stepFine, candB, threshOpen + stepFine) : candB;
 
-    // P (damping) by Δe
+    // fine A: velocity-matched step min(0x149, C); C = max(3, |Δraw|/2 + 3) counts
+    float C = maxF(0.01171875f, fabsf(rawTarget - m_prevRawTarget) * 0.5f + 0.01171875f);
+    float stepAUpper = minF((prevA >= threshOpen) ? stepFine : stepCoarse, C);
+    float stepALower = minF((prevA <= threshClosed) ? stepFine : stepCoarse, C);
+    float A = clampF(prevA - stepALower, B, prevA + stepAUpper);
+
+    float e  = rawTarget - actual;   // FF error = raw target
+    float de = (A - actual) - m_prevError;
+    m_prevError = A - actual;        // P uses fine A
+
     float P = interpolate2d(de, cfg->etbStockPBins, cfg->etbStockPValues);
 
-    // I: first-order LPF of curve(t − r)
-    float iIn = interpolate2d(t - r, cfg->etbStockIBins, cfg->etbStockIValues);
+    float iIn = interpolate2d(B - r, cfg->etbStockIBins, cfg->etbStockIValues);
     m_iState += cfg->etbStockIFilterGain * (iIn - m_iState);
     float I = m_iState;
 
-    // I2: symmetric second integrator over previous-target error
-    float i2in = interpolate2d(ref2 - a, cfg->etbStockI2Bins, cfg->etbStockI2Values);
-    float i2cl = interpolate2d(a - r, cfg->etbStockI2ClampBins, cfg->etbStockI2ClampValues);
+    float i2in = interpolate2d(m_ref2 - actual, cfg->etbStockI2Bins, cfg->etbStockI2Values);
+    float i2cl = interpolate2d(actual - r, cfg->etbStockI2ClampBins, cfg->etbStockI2ClampValues);
     m_i2Accum = clampF(cfg->etbStockI2LimitMin, m_i2Accum + i2in * i2cl, cfg->etbStockI2LimitMax);
     float I2 = m_i2Accum;
 
-    // D (positional, disabled in this calib)
-    float D = interpolate2d(ref2 - a, cfg->etbStockDBins, cfg->etbStockDValues)
-            * interpolate2d(a - r, cfg->etbStockDScaleBins, cfg->etbStockDScaleValues);
+    float D = interpolate2d(m_ref2 - actual, cfg->etbStockDBins, cfg->etbStockDValues)
+            * interpolate2d(actual - r, cfg->etbStockDScaleBins, cfg->etbStockDScaleValues);
 
-    // FF: (FF1(e) + FF2(e)) * FF-scale(sign(e), t − r)
     float ff = interpolate2d(e, cfg->etbStockFf1Bins, cfg->etbStockFf1Values)
              + interpolate2d(e, cfg->etbStockFf2Bins, cfg->etbStockFf2Values);
-    const float* scaleRow = (e >= 0) ? cfg->etbStockFfScalePos : cfg->etbStockFfScaleNeg;
-    ff *= interpolate2d(t - r, cfg->etbStockIBins, scaleRow);
-    float FF = ff;
+    ff *= (B - actual >= 0)
+        ? interpolate2d(B - r, cfg->etbStockIBins, cfg->etbStockFfScalePos)
+        : interpolate2d(B - r, cfg->etbStockIBins, cfg->etbStockFfScaleNeg);
 
-    m_ref2 = t;   // latch current target as next cycle's ref2
+    m_targetB = B;
+    m_targetA = A;
+    m_ref2 = B;             // one-cycle-delayed B for I2/D
+    m_prevRawTarget = rawTarget;
 
-    // sum + clamps + Ubat gain + sign flip + % scale
-    float sum = clampF(-1.5625f, P + I + I2 + D + FF, 1.5625f);
+    float sum = clampF(-1.5625f, P + I + I2 + D + ff, 1.5625f);
     float out = sum * interpolate2d(ub, cfg->etbStockUbatGainBins, cfg->etbStockUbatGainValues);
-    out = copysignf(clampF(cfg->etbStockDutyMin, fabsf(out), cfg->etbStockDutyMax), out);
-    return -out * 100.0f;   // positive = OPEN
+    if (out > 0)      out = clampF(cfg->etbStockDutyMin, out, cfg->etbStockDutyMax);
+    else if (out < 0) out = clampF(-cfg->etbStockDutyMax, out, -cfg->etbStockDutyMin);
+    else              out = 0;
+    return -out * 64.0f;   // positive = OPEN; stock 1.0 → 64% rusEFI duty
 }
 
 void EtbStockRegulator::reset(const char* /*reason*/) {
-    // reference (r) is memoryless (recomputed from tps1/tps2) — no state to reset.
     m_prevError = 0;
     m_iState    = 0;
     m_i2Accum   = 0;
     m_ref2      = 0;
+    m_targetB   = 0;
+    m_targetA   = 0;
+    m_prevRawTarget = 0;
+    m_slewInitialized = false;
 }
 ```
 
