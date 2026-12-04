@@ -542,9 +542,10 @@ expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t obs
 		m_lastPidDtMs = dt * 1000.0f;
 
 		if (config->etbUseStockRegulator) {
-			// NOTE: setOutput() below applies ETB_PERCENT_TO_DUTY (0.01f * x, clamped ±0.9),
-			// so the stock regulator's 125% overdrive is capped to 90% duty here. Acceptable
-			// for this first pass.
+			// getOutput() returns duty already scaled (stock 1.0 -> 64% rusEFI duty), so the
+			// stock 125% overdrive maps to 80% duty. setOutput() then applies
+			// ETB_PERCENT_TO_DUTY (0.01f * x, clamped ±0.9), i.e. 0.01 * 80 = 0.8, which is
+			// below the ±0.9 clamp, so the overdrive is NOT capped.
 
 			// reference = redundant TPS consensus (average of primary + secondary)
 			SensorType sec = functionToTpsSensorSecondary(m_function);
@@ -997,6 +998,14 @@ void doInitElectronicThrottle(bool isStartupInit) {
 		}
 		auto motor = initDcMotor("ETB disable",
 				engineConfiguration->etbIo[i], i, engineConfiguration->etb_use_two_wires);
+
+		// The stock M74.9 ETB regulator applies its own Ubat gain (0x145), so disable the
+		// motor layer's 14/V compensation to avoid double compensation. Only throttles use
+		// the stock regulator; keep 14/V for wastegate / idle-valve / stepper paths.
+		// doInitElectronicThrottle() also runs on burn (via onConfigurationChange), so this
+		// re-evaluates the hot-modifiable flag and correctly re-enables 14/V when toggled off.
+		motor->setDisableVoltageCompensation(
+			config->etbUseStockRegulator && (func == DC_Throttle1 || func == DC_Throttle2));
 
 		auto controller = engine->etbControllers[i];
 		criticalAssertVoid(controller != nullptr, "null ETB");

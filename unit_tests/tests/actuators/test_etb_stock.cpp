@@ -1,0 +1,230 @@
+/**
+ * @file test_etb_stock.cpp
+ *
+ * Unit tests for the stock M74.9 ETB position regulator
+ * (EtbStockRegulator, firmware/controllers/actuators/electronic_throttle_stock.cpp).
+ *
+ * The regulator reads its curves from the global `config`; every test therefore
+ * calls setDefaultEtbStockParameters() after EngineTestHelper has installed `config`.
+ * State is kept entirely inside the regulator object (m_prevError / m_iState /
+ * m_i2Accum), so the tests are deterministic and never touch sensors or timers.
+ */
+
+#include "pch.h"
+
+#include "electronic_throttle_stock.h"
+
+namespace {
+
+// Set the Ubat gain table to a flat value so the raw (sum * 64) is directly
+// observable in the output, without the battery-voltage interpolation.
+void setFlatUbatGain(float gain = 1.0f) {
+	for (auto& v : config->etbStockUbatGainValues) {
+		v = gain;
+	}
+}
+
+// Keep only the error-indexed feed-forward curves; zero P / I / I2 / D.
+void isolateFeedForward() {
+	for (auto& v : config->etbStockPValues) v = 0.0f;
+	for (auto& v : config->etbStockIValues) v = 0.0f;
+	config->etbStockIFilterGain = 0.0f;
+	for (auto& v : config->etbStockI2Values) v = 0.0f;
+	for (auto& v : config->etbStockDValues) v = 0.0f;
+	setFlatUbatGain();
+}
+
+// Keep only the I (first-order low-pass filter) term; zero P / I2 / D / FF.
+void isolateIntegral() {
+	for (auto& v : config->etbStockPValues) v = 0.0f;
+	for (auto& v : config->etbStockI2Values) v = 0.0f;
+	for (auto& v : config->etbStockDValues) v = 0.0f;
+	for (auto& v : config->etbStockFf1Values) v = 0.0f;
+	for (auto& v : config->etbStockFf2Values) v = 0.0f;
+	setFlatUbatGain();
+}
+
+// Keep only the I2 (one-sided accumulator) term; zero P / I / D / FF.
+void isolateI2() {
+	for (auto& v : config->etbStockPValues) v = 0.0f;
+	for (auto& v : config->etbStockIValues) v = 0.0f;
+	config->etbStockIFilterGain = 0.0f;
+	for (auto& v : config->etbStockDValues) v = 0.0f;
+	for (auto& v : config->etbStockFf1Values) v = 0.0f;
+	for (auto& v : config->etbStockFf2Values) v = 0.0f;
+	setFlatUbatGain();
+}
+
+} // namespace
+
+// The sign of the output is the OPEN direction: target > actual must yield a
+// positive duty (open), target < actual a negative duty (close).
+TEST(EtbStockRegulator, DirectionSignFlips) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+
+	EtbStockRegulator opening;
+	float open = opening.getOutput(11, 10, 10, 14);
+
+	EtbStockRegulator closing;
+	float close = closing.getOutput(9, 10, 10, 14);
+
+	EXPECT_GT(open, 1.0f);
+	EXPECT_LT(close, -1.0f);
+}
+
+// FF is indexed by error (target - actual): it is zero at steady state and its
+// sign tracks the error otherwise. Isolated from P/I/I2/D and with a flat Ubat
+// gain of 1.0, at actual == reference == 0 the FF scale is exactly 1.0, so the
+// output is exactly FF(e) * -64.
+TEST(EtbStockRegulator, FeedForwardErrorIndexedAndZeroAtSteadyState) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+	isolateFeedForward();
+
+	// Steady state: e = 0 -> FF1(0) == 0 and FF2(0) == 0.
+	EtbStockRegulator steady;
+	EXPECT_NEAR(0.0f, steady.getOutput(0, 0, 0, 14), 1e-6f);
+
+	// Opening error e = +2: FF1(2) = -0.1875, FF2(2) = -0.15625 -> FF = -0.34375
+	// -> output +22% duty.
+	EtbStockRegulator opening;
+	EXPECT_NEAR(22.0f, opening.getOutput(2, 0, 0, 14), 0.01f);
+
+	// Closing error e = -2: FF = +0.34375 -> output -22% duty.
+	EtbStockRegulator closing;
+	EXPECT_NEAR(-22.0f, closing.getOutput(-2, 0, 0, 14), 0.01f);
+}
+
+// I is a first-order LPF of curve(target - reference) with gain 0.60. With
+// target - reference = +0.125 (an exact I-curve bin), curve = -0.15625, so the
+// internal state steps toward it as 0.60 * (curve - state).
+TEST(EtbStockRegulator, IntegralLowPassFilterConverges) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+	isolateIntegral();
+
+	EtbStockRegulator reg;
+
+	// Step 1: state = 0.60 * (-0.15625) = -0.09375 -> output +6.0.
+	float step1 = reg.getOutput(0.125f, 0, 0, 14);
+	EXPECT_NEAR(6.0f, step1, 0.01f);
+
+	// Step 2: state = -0.09375 + 0.60 * (-0.0625) = -0.13125 -> output +8.4.
+	float step2 = reg.getOutput(0.125f, 0, 0, 14);
+	EXPECT_NEAR(8.4f, step2, 0.01f);
+
+	// Converged toward curve(target - reference) = -0.15625 -> output +10.0.
+	float out = 0;
+	for (int i = 0; i < 50; i++) {
+		out = reg.getOutput(0.125f, 0, 0, 14);
+	}
+	EXPECT_NEAR(10.0f, out, 0.01f);
+}
+
+// I2 is a one-sided accumulator clamped to [etbStockI2LimitMin, etbStockI2LimitMax]
+// = [-0.15625, 0]. It can only wind negative (and never positive), and clamps at
+// -0.15625 when the blade sits below the reference (r - actual > 0).
+TEST(EtbStockRegulator, I2OneSidedAccumulatorNeverPositiveAndClamps) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+	isolateI2();
+
+	// r - actual = +1.0 (exact I2 bin, blade below reference): the curve is
+	// -0.002686 per step, so the accumulator winds negative and clamps at
+	// etbStockI2LimitMin = -0.15625 -> output -(-0.15625) * 64 = +10.0.
+	EtbStockRegulator opening;
+	float out = 0;
+	for (int i = 0; i < 100; i++) {
+		out = opening.getOutput(10, 9, 10, 14);
+	}
+	EXPECT_NEAR(10.0f, out, 0.001f);
+
+	// Opposite drift (r - actual = -1.0): curve is +0.002686, which the max
+	// clamp (0) rejects, so the accumulator never becomes positive.
+	EtbStockRegulator closing;
+	for (int i = 0; i < 100; i++) {
+		out = closing.getOutput(10, 11, 10, 14);
+	}
+	EXPECT_NEAR(0.0f, out, 1e-6f);
+}
+
+// For a saturated input the magnitude is capped by the duty clamp at
+// etbStockDutyMax = 1.25 -> 1.25 * 64 = 80 (never exceeding it).
+TEST(EtbStockRegulator, OutputSaturatesAtDutyMax) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+
+	EtbStockRegulator opening;
+	float open = opening.getOutput(100, 0, 0, 14);
+	EXPECT_NEAR(80.0f, open, 0.01f);
+	EXPECT_LE(open, 80.0f);
+
+	EtbStockRegulator closing;
+	float close = closing.getOutput(0, 100, 100, 14);
+	EXPECT_NEAR(-80.0f, close, 0.01f);
+	EXPECT_GE(close, -80.0f);
+}
+
+// The summed P+I+I2+D+FF is clamped to +/-1.5625 before the Ubat gain is applied.
+// With a flat Ubat gain of 0.5 the duty clamp (1.25) does not bind, so a saturated
+// input yields exactly 1.5625 * 0.5 * 64 = 50 rather than the larger un-clamped sum.
+TEST(EtbStockRegulator, SumClampedTo15625BeforeUbatGain) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+	setFlatUbatGain(0.5f);
+
+	EtbStockRegulator opening;
+	float open = opening.getOutput(100, 0, 0, 14);
+	EXPECT_NEAR(50.0f, open, 0.01f);
+
+	EtbStockRegulator closing;
+	float close = closing.getOutput(0, 100, 100, 14);
+	EXPECT_NEAR(-50.0f, close, 0.01f);
+}
+
+// The final signed clamp imposes a minimum magnitude (anti-stiction floor)
+// etbStockDutyMin = 0.046875 -> 0.046875 * 64 = 3 for any nonzero output, while an
+// exactly-zero output stays 0.
+TEST(EtbStockRegulator, DutyMinFloorAndExactZero) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+	isolateFeedForward();
+
+	// Tiny opening error -> natural |output| < 3, floored to +3.
+	EtbStockRegulator opening;
+	float open = opening.getOutput(10.01f, 10, 10, 14);
+	EXPECT_NEAR(3.0f, open, 0.01f);
+
+	// Tiny closing error -> floored to -3.
+	EtbStockRegulator closing;
+	float close = closing.getOutput(9.99f, 10, 10, 14);
+	EXPECT_NEAR(-3.0f, close, 0.01f);
+
+	// Exact zero (e = 0 and no other terms) -> 0, not floored.
+	EtbStockRegulator zero;
+	EXPECT_NEAR(0.0f, zero.getOutput(10, 10, 10, 14), 1e-6f);
+}
+
+// reset() clears m_prevError / m_iState / m_i2Accum, so the next call matches a
+// freshly-constructed regulator.
+TEST(EtbStockRegulator, ResetRestoresFreshState) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+
+	EtbStockRegulator warmed;
+	float firstFresh = warmed.getOutput(20, 10, 12, 14);
+	float warmedOut = warmed.getOutput(20, 10, 12, 14); // carries history
+
+	EtbStockRegulator fresh;
+	float freshOut = fresh.getOutput(20, 10, 12, 14);
+
+	// Sanity: the warmed regulator has diverged from a fresh one.
+	EXPECT_NE(warmedOut, freshOut);
+
+	warmed.reset("unit test");
+	float afterReset = warmed.getOutput(20, 10, 12, 14);
+
+	EXPECT_FLOAT_EQ(freshOut, afterReset);
+	EXPECT_FLOAT_EQ(firstFresh, afterReset);
+}

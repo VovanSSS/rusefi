@@ -37,6 +37,17 @@ public:
 
 	virtual bool isOpenDirection() const = 0;
 
+	/**
+	 * @brief Disable the motor layer's battery-voltage compensation (14/V).
+	 *
+	 * Used when an upper layer (e.g. the stock M74.9 ETB regulator) applies its
+	 * own battery gain, so that applying both would double-compensate. Default
+	 * is a no-op so callers that don't care about the flag are unaffected.
+	 */
+	virtual void setDisableVoltageCompensation(bool disable) {
+		(void)disable;
+	}
+
 	const char* msg() const {
 		return m_msg;
 	}
@@ -86,6 +97,7 @@ private:
 	bool m_isInverted = false;
 
 	ControlType m_type = ControlType::PwmDirectionPins;
+	bool m_disableVoltageComp = false;
 public:
 	/**
 	 * @param enable IPwm driver for enable pin, for PWM speed control.
@@ -102,6 +114,8 @@ public:
 
 	void enable() override;
 	void disable(const char *msg) override;
+
+	void setDisableVoltageCompensation(bool disable) override { m_disableVoltageComp = disable; }
 
 	void setType(ControlType type) { m_type = type; }
 };
