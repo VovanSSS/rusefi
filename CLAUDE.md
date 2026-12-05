@@ -1960,6 +1960,9 @@ air/torque side in docs/m749_throttle_idle_*.md):
 - **Stock-vs-rusEFI УОЗ gap analysis** (idle + non-idle, incl. knock tables
   `0x252..0x26c` + controller `FUN_08025d8c`, and the concrete `21129.msq` changes) —
   `docs/m749_ignition_stock_vs_rusefi.md`.
+- **Idle УОЗ PID implementation plan** (closest-to-stock smoothing/rate-limit/gates,
+  WITHOUT torque model; pseudocode + new config fields) —
+  `docs/m749_idle_timing_pid_plan.md`.
 
 ## Building in a git worktree (merge validation)
 

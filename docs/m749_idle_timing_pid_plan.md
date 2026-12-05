@@ -1,0 +1,261 @@
+# План: idle-УОЗ ПИД в rusEFI «максимально близко к стоку» (m74_9 / 21129)
+
+Цель — воспроизвести стоковый контур зажигания холостого хода (`FUN_080a41cc`) со всеми
+**сглаживаниями, rate-limit и гейтами**, но **БЕЗ торк-модели** (`0x6cd`/`0x6cc`/`0x6d2`,
+момент→наполнение). Выход ПИД трактуем как **линейную добавку к УОЗ** (`timingPidCorrection`),
+как это уже делает rusEFI.
+
+Стоковые факты — из `m749_idle_ignition_analysis.md` (§3.5, §4.2, §4.4, §5.1) и
+`m749_ignition_stock_vs_rusefi.md` (§1).
+
+---
+
+## 0. Сводная картина
+
+| Сток | rusEFI (цель) |
+|---|---|
+| `FUN_080a41cc` P=`0x6b2` I=`0x6b3`, I-кламп `0x6b4`/`0x6b5` | `Pid m_timingPid` (`idleTimingPid_*` + новые `iTermMin/Max`) |
+| гейты `0x6b6`/`0x6b7`/`0x6b8`/`0x6b9`/`0x6ba` + защёлка | новые enable-гейты в `getIdleTimingAdjustment()` |
+| soft entry (гейты послепуска) | `idleTimingSoftEntryTime` (ramp) + `idlePidActivationTime` (hard gate) |
+| `FUN_08024298` асимметричный slew + кламп −30…+60° | новый асимметричный slew над линейной добавкой |
+| `FUN_08023a94` PT1 `0x705` + scale `0x706` | (справочно) это фильтр фазы исполнителя, НЕ idle-ПИД |
+
+---
+
+## 1. Маппинг сток → rusEFI
+
+| # | Сток | Стоковое уравнение | rusEFI | Статус |
+|---|---|---|---|---|
+| 1 | P | `adv_P = (0x6b2·err)>>3`, `0x6b2`=205 | `idleTimingPid_pFactor` | есть (поменять значение) |
+| 1 | I | `acc32 += 0x6b3·err·256`, `0x6b3`=17 (Q16) | `idleTimingPid_iFactor` | есть (поменять) |
+| 1 | I-кламп | `acc32 ∈ [0x6b4[0],0x6b4[1]]<<16` = [−960,1280] Q6 | `m_timingPid.iTermMin/Max` | **добавить** (полей конфига нет) |
+| 1 | D | отсутствует | `idleTimingPid_dFactor = 0` | есть |
+| 1 | масштаб | `0x7ad`=1.0 | — (float тождество) | не нужен |
+| 2 | окно RPM | `0x6b6`=[9216,13440] rpm×16 → 576…840 | **новое поле** | **добавить** |
+| 2 | время после пуска | `param_2 ≥ 0x6b7`=20 | `timeSinceCrankingInSecs ≥ T` | добавить hard gate |
+| 2 | счётчик циклов | `param_3 ≥ 0x6b8`=150 | `getRevolutionCounterSinceStart() ≥ N` | **добавить** |
+| 2 | окна ошибки адаптации | `param_4∈0x6ba`, `param_5∈0x6b9` | нет аналога | пропустить |
+| 2 | защёлка | `prev(0x200036F0)!=0` | sticky `m_timingPidArmed` | **добавить** |
+| 3 | soft entry | гейты послепуска | `idleTimingSoftEntryTime` + `idlePidActivationTime` | есть (перенастроить) |
+| 4 | асимметричный slew | `FUN_08024298`, state `0x20001F26`, кламп −0x50…+0xa0 | **новый slew** | **добавить** |
+| 5 | PT1 фазы | `adv_filt += (0x705·(вход−adv_filt))>>13` | — (исполнитель иной) | справочно |
+
+---
+
+## 2. Точный маппинг чисел (Q → float-градусы)
+
+### 2.1 ПИД
+
+| Параметр | raw | стоковая математика | float-градусы | rusEFI |
+|---|---|---|---|---|
+| P | `0x6b2`=205 | `(205·err)>>3`, Q6 ÷64° | `205/512` = **0.4003906 °/rpm** | `pFactor` = **0.4004** |
+| I | `0x6b3`=17 | `acc32 += 17·err·256` (Q16) | `17/16384`=0.001038 °/rpm за 20 мс; ×50 = **0.0519 °/rpm/с** | `iFactor` = **0.0519** |
+| I-кламп | `0x6b4`/`0x6b5`=[−960,1280] | `acc32 ∈ [−960,1280]<<16` | **−15° / +20°** | `iTermMin`=−15, `iTermMax`=+20 |
+| D | — | нет | 0 | `dFactor` = **0** |
+| окно RPM | `0x6b6`=[9216,13440] | rpm×16 | **576 / 840 об/мин** | новое поле |
+
+**Про класс `Pid`** (проверено по `firmware/util/math/efi_pid.cpp`):
+- `error = target − input` (в `getIdleTimingAdjustment` это `getOutput(targetRpm, rpm, dt)`). Обороты
+  ниже цели → положительный выход → добавка к УОЗ (знак совпадает с rusEFI-конвенцией, CLAUDE.md L1819).
+- `pTerm = pFactor·error` → при `pFactor=0.4004` и error в об/мин даёт градусы.
+- `updateITerm(iFactor·dTime·error)` → I накапливается как `iFactor·dt·error`. При `iFactor=0.0519`
+  и `dt=0.005 с` (200 Гц) это эквивалент стокового `17/16384` за тик — разница 50 Гц (сток) vs
+  200 Гц (rusEFI) поглощается автоматически (time-based).
+- `dTerm = dFactor/dTime·(error−prev)` → при 0 нулевой.
+
+**Нюанс клампа (важно):**
+- Сток клампит **только I** (аккумулятор) в `[−15,+20]`, P не клампит; суммарная амплитуда у
+  стока ограничивается ниже по цепочке (кривые эффективности + slew-clamp −30…+60°), которых нет.
+- rusEFI `Pid::getOutput` клампит **итог** в `[minValue, maxValue]`.
+- Рекомендация: выставить **оба** — `minValue=−15/maxValue=+20` (выход) и `iTermMin=−15/iTermMax=+20`
+  (точный I-кламп). Без выходного клампа P=0.4004°/rpm на ошибке ~200 об/мин даст ~80° — бессмысленно.
+
+### 2.2 Гейты
+
+| Сток | raw | rusEFI-эквивалент | Точность |
+|---|---|---|---|
+| `param_2 ≥ 0x6b7` | 20 | `timeSinceCrankingInSecs ≥ T` | ⚠️ масштаб не выведен (→ эмпирика 1–2 с) |
+| `param_3 ≥ 0x6b8` | 150 | `getRevolutionCounterSinceStart() ≥ N` | ⚠️ масштаб не выведен |
+| `RPM ∈ 0x6b6` | [9216,13440] | абсолютное 576…840 | ✅ (структурно) |
+| `prev(0x200036F0)!=0` | защёлка | sticky `m_timingPidArmed` | ✅ |
+
+Рекомендации: `idleTimingSoftEntryTime` ≈ 1–2 с, `idlePidActivationTime` ≈ 1–2 с. Окно rpm:
+сток абсолютное 576…840, но т.к. цель ХХ динамическая — лучше target-относительное
+(`target − drop … target + rise`; при цели 840 → drop≈264, rise≈0).
+
+### 2.3 Slew (`FUN_08024298`)
+
+| Параметр | raw | значение |
+|---|---|---|
+| нижний кламп | `−0x50`=−80 | −80×0.375° = **−30°** |
+| верхний кламп | `+0xa0`=+160 | +160×0.375° = **+60°** |
+| состояние | `0x20001F26` | per-cyl предыдущее командное |
+| асимметрия | рост→верхний предел, спад→шаг | точные °/с **не выведены** |
+
+`0x20003EB0[cyl]` — это **per-cyl knock-ретард** (вычитается после slew), не шаг slew. Для
+idle-ПИД (knock выключен) ≈ 0.
+
+### 2.4 PT1 (`FUN_08023a94`) — справочно
+
+`filt += alpha·(in − filt)`, `alpha = 0x705/8192` (raw не выведен), scale `0x706` = 1.0…1.05.
+Это фильтр **фазового входа коленвала** в исполнителе «УОЗ→угол→TIM8», НЕ фильтр команды УОЗ и
+НЕ часть idle-ПИД. Для idle-ПИД не переносить.
+
+---
+
+## 3. Псевдокод
+
+### 3.1 ПИД (float-эквивалент)
+
+```cpp
+float err = targetRpm - rpm;                        // об/мин
+m_timingPid.iTermMin = -15.0f;                      // сток 0x6b4[0]
+m_timingPid.iTermMax = +20.0f;                      // сток 0x6b4[1]
+// Pid::getOutput: iTerm += iFactor·dt·err, iFactor = 0.0519 °/rpm/с
+float out = m_timingPid.getOutput(targetRpm, rpm, FAST_CALLBACK_PERIOD_MS / 1000.0f);
+// выходной кламп: idleTimingPid_minValue = -15, maxValue = +20
+```
+
+### 3.2 Enable-гейты с защёлкой
+
+```cpp
+bool inRpmWindow = idleTimingPidRpmLower <= rpm && rpm <= idleTimingPidRpmUpper; // 576..840
+bool afterStartOk =
+    engine->fuelComputer.running.timeSinceCrankingInSecs >= idleTimingPidAfterStartTimeSecs &&
+    engine->rpmCalculator.getRevolutionCounterSinceStart() >= idleTimingPidAfterStartCycles;
+
+// sticky: взводится при выполнении условий; жёсткий сброс на выходе
+if (phase != Phase::Idling || tpsOut || !inRpmWindow)
+    m_timingPidArmed = false;
+m_timingPidArmed = m_timingPidArmed || (inRpmWindow && afterStartOk);
+
+if (!m_timingPidArmed) { m_timingPid.reset(); return 0; }
+```
+
+### 3.3 Soft entry
+
+```cpp
+// ramp (существующий idleTimingSoftEntryTime) — линейное наращивание амплитуды 0→1
+m_timingPid.setErrorAmplification(interpolateClamped(
+    m_crankTaperEndTime, 0.0f, m_idleTimingSoftEntryEndTime, 1.0f, timeSinceCrankingInSecs));
+// hard gate (аналог param_2/param_3) — страховка от включения сразу после пуска
+if (timeSinceCrankingInSecs < idleTimingPidAfterStartTimeSecs ||
+    getRevolutionCounterSinceStart() < idleTimingPidAfterStartCycles) { m_timingPid.reset(); return 0; }
+```
+
+### 3.4 Асимметричный slew над линейной добавкой
+
+```cpp
+float raw = m_timingPid.getOutput(targetRpm, rpm, dt);
+float dt  = FAST_CALLBACK_PERIOD_MS / 1000.0f;
+
+float maxStep = (raw >= m_timingPidSlewed)
+    ? dt * idleTimingPidSlewRiseRate      // рост (больше опережения)
+    : dt * idleTimingPidSlewFallRate;     // спад (ретард)
+float delta = clampF(raw - m_timingPidSlewed, -maxStep, +maxStep);
+m_timingPidSlewed += delta;
+
+m_timingPidSlewed = clampF(m_timingPidSlewed,
+                           engineConfiguration->idleTimingPid_minValue,
+                           engineConfiguration->idleTimingPid_maxValue);
+return m_timingPidSlewed;
+```
+
+Направление асимметрии: у стока ретард (снятие момента) вводится через верхний предел slew —
+снятие УОЗ контролируемее наращивания. Для резерва ХХ: наброс нагрузки → снятие ретарда (рост УОЗ)
+ограничен; сброс → повторный ретард по своему шагу. Точные °/с не выведены — калибровать по логам
+(старт: rise 10–20 °/с, fall 30–60 °/с).
+
+---
+
+## 4. Что есть / что добавить
+
+**Уже есть:** `Pid` (p/i/d, выходной кламп, `iTermMin/Max` runtime-поля, anti-windup); soft entry
+(`setErrorAmplification`); гейт по `Phase::Idling`; подключение `timingPidCorrection`;
+`idleAdvance` + TPS-интерполяция; конфиг `idleTimingPid_*`/`idleTimingSoftEntryTime`/
+`idlePidActivationTime`; time-based I (200 Гц).
+
+**Добавить:**
+| Что | Тип | Зачем |
+|---|---|---|
+| `idleTimingPid_iTermMin/Max` (°) | конфиг | стоковый I-кламп −15…+20° |
+| `idleTimingPidEnableRpmLower/Upper` (об/мин) | конфиг | окно 576…840 |
+| `idleTimingPidAfterStartTimeSecs/Cycles` | конфиг | гейты послепуска |
+| `idleTimingPidSlewRiseRate/FallRate` (°/с) | конфиг | асимметричный slew |
+| `m_timingPidArmed` (sticky) + `m_timingPidSlewed` (float) | состояние | защёлка + состояние slew |
+| загрузка `iTermMin/Max` в `m_timingPid` | код `init()`/`onConfigurationChange` | |
+
+---
+
+## 5. Пошаговый план
+
+### Фаза 0 — только `21129.msq` (без кода)
+1. `useIdleTimingPidControl` = yes.
+2. `idleTimingPid_pFactor` = 0.4004, `iFactor` = 0.0519, `dFactor` = 0.
+3. `idleTimingPid_minValue` = −15, `maxValue` = +20.
+4. `idleTimingSoftEntryTime` = 1.0 (1–2 с).
+5. `idlePidActivationTime` = 1–2.
+6. `idleAdvance` → фактический УОЗ ХХ 15–25° в полосе 700–1300 (не оптимум 31.5–43.5°).
+
+*Проверка:* лог — `timingPidCorrection` в MLG в диапазоне −15…+20°, ПИД стабилизирует ХХ.
+
+### Фаза 1 — I-кламп (конфиг + код)
+- `rusefi_config.txt`: после `idleTimingPid` добавить `idleTimingPid_iTermMin/Max` (int16, аналог
+  `idlerpmpid_iTermMin/Max`).
+- `idle_thread.cpp` `init()`: `m_timingPid.iTermMin/Max = engineConfiguration->...`.
+- Регенерация `engine_configuration_generated_structures_*.h`.
+
+### Фаза 2 — enable-гейты + защёлка (код + конфиг)
+- `rusefi_config.txt`: поля окна RPM + послепуска.
+- `idle_thread.h`: `bool m_timingPidArmed` (и `float m_timingPidSlewed` для фазы 3).
+- `idle_thread.cpp` `getIdleTimingAdjustment()`: §3.2/§3.3 (окно, hard-гейты, защёлка), сброс при
+  уходе из Idling / выходе из окна / нажатии педали.
+
+### Фаза 3 — асимметричный slew (код + конфиг)
+- `rusefi_config.txt`: `idleTimingPidSlewRiseRate/FallRate`.
+- `idle_thread.cpp`: обернуть выход `getOutput` в §3.4, вести `m_timingPidSlewed`, сбрасывать вместе
+  с `reset()`.
+
+### Фаза 4 — (справочно, вне idle-ПИД)
+- PT1 `0x705`/`0x706` и plausibility `0x70d` — исполнитель искры, не idle-ПИД. Отдельная задача.
+- Мёртвая зона воздуха `0x480`=0.0048 — для развязки «зажигание быстрое + воздух медленный».
+
+---
+
+## 6. Итоговая таблица конфиг-правок (idle timing)
+
+| Поле | Сейчас | → сток |
+|---|---|---|
+| `useIdleTimingPidControl` | no | **yes** |
+| `idleTimingPid_pFactor` | 0.05 | **0.4004** |
+| `idleTimingPid_iFactor` | 0.02 | **0.0519** |
+| `idleTimingPid_dFactor` | 2.0E-4 | **0.0** |
+| `idleTimingPid_minValue` | 10 | **−15** |
+| `idleTimingPid_maxValue` | 30 | **+20** |
+| `idleTimingPid_iTermMin/Max` | (нет) | **−15 / +20** (новые) |
+| `idleTimingSoftEntryTime` | 0.0 | **1–2 с** |
+| `idlePidActivationTime` | 0.0 | **1–2 с** |
+| `idleTimingPidEnableRpmLower/Upper` | (нет) | **576 / 840** (новые) |
+| `idleTimingPidAfterStartTimeSecs/Cycles` | (нет) | **≈1–2 с / ≈N** (новые) |
+| `idleTimingPidSlewRiseRate/FallRate` | (нет) | **калибр., °/с** (новые) |
+
+---
+
+## 7. Неопределённости / косвенно выведенные коэффициенты
+
+1. **⚠️ Масштаб гейтов послепуска** (`param_2`=20, `param_3`=150): единицы счётчиков
+   `0x20003D48`/`0x20003D46` численно не выведены → rusEFI-эквиваленты в секундах/циклах — эмпирика
+   (1–2 с), не прямое преобразование.
+2. **⚠️ Окно RPM `0x6b6`**: принято ×16 → 576…840 (физически единственный валидный диапазон ХХ);
+   в `m749_etb_port_idle.md` §4 встречается ÷2 (Q1) → 4608…6720 — противоречие доков, в плане принят
+   ×16 (576…840). Перед реализацией зафиксировать.
+3. **⚠️ Частота задачи стокового ПИД**: принято 20 мс/50 Гц (на этом основано «×50» для I). rusEFI
+   time-based `iFactor·dTime` — не критично, но влияет на вывод «0.0519».
+4. **⚠️ Slew-коэффициенты**: выведена только структура (асимметрия) и кламп −30…+60°; конкретные °/с
+   не выведены → калибровочные.
+5. **⚠️ Знак резерва**: направление «положительный выход = добавка УОЗ» принято по rusEFI-конвенции
+   и стоковому клампу −15/+20. **Проверить первым на машине**: при раскачке вместо стабилизации —
+   инвертировать знак `pFactor`/`iFactor`.
+6. **⚠️ `0x705`**: raw-значение в доках отсутствует; и это исполнитель искры, не idle-ПИД.
+7. **I-кламп vs выходной кламп**: сток клампит только I; выходной кламп rusEFI — замена нисходящей
+   насыщенности торк-модели.
