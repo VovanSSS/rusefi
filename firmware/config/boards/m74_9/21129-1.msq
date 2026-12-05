@@ -1296,6 +1296,7 @@
 </constant>
         <constant digits="4" name="etbStockI2LimitMax" units="">0.3125</constant>
         <constant digits="4" name="etbStockI2LimitMin" units="">-0.3125</constant>
+        <constant digits="4" name="etbStockI2Deadband" units="%">0.1445</constant>
         <constant cols="1" digits="5" name="etbStockI2Values" rows="12" units="">
          4.9E-4
          0.00269
@@ -5931,8 +5932,8 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261103" nPages="1" signature="rusEFI m74_9-etb-stock-regulator.2026.12.05.m74_9.1733208509" version="5.0"/>
-    <bibliography author="rusEFI 20261103" writeDate="date"/>
+    <versionInfo firmwareInfo="20261205" nPages="1" signature="rusEFI m74_9-etb-stock-regulator.2026.12.05.m74_9.176953319" version="5.0"/>
+    <bibliography author="rusEFI 20261205" writeDate="date"/>
     <settings/>
     <userComments/>
 </msq>
