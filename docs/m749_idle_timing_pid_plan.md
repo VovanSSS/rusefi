@@ -15,7 +15,7 @@
 | Сток | rusEFI (цель) |
 |---|---|
 | `FUN_080a41cc` P=`0x6b2` I=`0x6b3`, I-кламп `0x6b4`/`0x6b5` | `Pid m_timingPid` (`idleTimingPid_*` + новые `iTermMin/Max`) |
-| гейты `0x6b6`/`0x6b7`/`0x6b8`/`0x6b9`/`0x6ba` + защёлка | новые enable-гейты в `getIdleTimingAdjustment()` |
+| гейты `0x6b7`/`0x6b8`/`0x6b9`/`0x6ba` + защёлка | **флаг idle** + существующие параметры (не новые поля) |
 | soft entry (гейты послепуска) | `idleTimingSoftEntryTime` (ramp) + `idlePidActivationTime` (hard gate) |
 | `FUN_08024298` асимметричный slew + кламп −30…+60° | новый асимметричный slew над линейной добавкой |
 | `FUN_08023a94` PT1 `0x705` + scale `0x706` | (справочно) это фильтр фазы исполнителя, НЕ idle-ПИД |
@@ -31,11 +31,11 @@
 | 1 | I-кламп | `acc32 ∈ [0x6b4[0],0x6b4[1]]<<16` = [−960,1280] Q6 | `m_timingPid.iTermMin/Max` | **добавить** (полей конфига нет) |
 | 1 | D | отсутствует | `idleTimingPid_dFactor = 0` | есть |
 | 1 | масштаб | `0x7ad`=1.0 | — (float тождество) | не нужен |
-| 2 | окно RPM | `0x6b6`=[9216,13440] rpm×16 → 576…840 | **новое поле** | **добавить** |
-| 2 | время после пуска | `param_2 ≥ 0x6b7`=20 | `timeSinceCrankingInSecs ≥ T` | добавить hard gate |
-| 2 | счётчик циклов | `param_3 ≥ 0x6b8`=150 | `getRevolutionCounterSinceStart() ≥ N` | **добавить** |
+| 2 | детектор ХХ | `0x6b6` окно RPM (значения сомнительны, см. §2.2) | **флаг idle** `Phase::Idling` | переиспользовать |
+| 2 | время после пуска | `param_2 ≥ 0x6b7`=20 | `idlePidActivationTime` / `idleTimingSoftEntryTime` | переиспользовать |
+| 2 | счётчик циклов | `param_3 ≥ 0x6b8`=150 | `afterCrankingIACtaperDuration` (кренкинг) | переиспользовать |
 | 2 | окна ошибки адаптации | `param_4∈0x6ba`, `param_5∈0x6b9` | нет аналога | пропустить |
-| 2 | защёлка | `prev(0x200036F0)!=0` | sticky `m_timingPidArmed` | **добавить** |
+| 2 | защёлка | `prev(0x200036F0)!=0` | runtime `m_timingPidArmed` (не конфиг) | runtime |
 | 3 | soft entry | гейты послепуска | `idleTimingSoftEntryTime` + `idlePidActivationTime` | есть (перенастроить) |
 | 4 | асимметричный slew | `FUN_08024298`, state `0x20001F26`, кламп −0x50…+0xa0 | **новый slew** | **добавить** |
 | 5 | PT1 фазы | `adv_filt += (0x705·(вход−adv_filt))>>13` | — (исполнитель иной) | справочно |
@@ -52,7 +52,7 @@
 | I | `0x6b3`=17 | `acc32 += 17·err·256` (Q16) | `17/16384`=0.001038 °/rpm за 20 мс; ×50 = **0.0519 °/rpm/с** | `iFactor` = **0.0519** |
 | I-кламп | `0x6b4`/`0x6b5`=[−960,1280] | `acc32 ∈ [−960,1280]<<16` | **−15° / +20°** | `iTermMin`=−15, `iTermMax`=+20 |
 | D | — | нет | 0 | `dFactor` = **0** |
-| окно RPM | `0x6b6`=[9216,13440] | rpm×16 | **576 / 840 об/мин** | новое поле |
+| детектор ХХ | `0x6b6`=[9216,13440] | rpm×16 (сомнительно) | — | флаг idle `Phase::Idling` |
 
 **Про класс `Pid`** (проверено по `firmware/util/math/efi_pid.cpp`):
 - `error = target − input` (в `getIdleTimingAdjustment` это `getOutput(targetRpm, rpm, dt)`). Обороты
@@ -76,12 +76,12 @@
 |---|---|---|---|
 | `param_2 ≥ 0x6b7` | 20 | `idlePidActivationTime` / `idleTimingSoftEntryTime` (время) | ✅ из msq |
 | `param_3 ≥ 0x6b8` | 150 | `afterCrankingIACtaperDuration` (циклы после пуска) | ✅ из msq |
-| `RPM ∈ 0x6b6` | [9216,13440] | абсолютное 576…840 | ✅ (структурно) |
+| `RPM ∈ 0x6b6` | [9216,13440] | **флаг idle** (`Phase::Idling`) | переиспользовать |
 | `prev(0x200036F0)!=0` | защёлка | sticky `m_timingPidArmed` | ✅ |
 
-Рекомендации: `idleTimingSoftEntryTime` ≈ 1–2 с, `idlePidActivationTime` ≈ 1–2 с. Окно rpm:
-сток абсолютное 576…840, но т.к. цель ХХ динамическая — лучше target-относительное
-(`target − drop … target + rise`; при цели 840 → drop≈264, rise≈0).
+Рекомендации: `idleTimingSoftEntryTime` ≈ 1–2 с, `idlePidActivationTime` ≈ 1–2 с. Детектор ХХ —
+флаг `Phase::Idling` (существующая логика rusEFI с гистерезисом `idlePidRpmUpperLimit`/`idlePidRpmDeadZone`),
+НЕ отдельное окно RPM.
 
 ### 2.3 Slew (`FUN_08024298`)
 
@@ -119,15 +119,18 @@ float out = m_timingPid.getOutput(targetRpm, rpm, FAST_CALLBACK_PERIOD_MS / 1000
 ### 3.2 Enable-гейты с защёлкой
 
 ```cpp
-bool inRpmWindow = idleTimingPidRpmLower <= rpm && rpm <= idleTimingPidRpmUpper; // 576..840
+// детектор ХХ — существующий флаг Phase::Idling (гистерезис idlePidRpmUpperLimit/DeadZone)
+bool inIdle = (phase == Phase::Idling);
+// гейты послепуска — существующие параметры (время + циклы)
 bool afterStartOk =
-    engine->fuelComputer.running.timeSinceCrankingInSecs >= idleTimingPidAfterStartTimeSecs &&
-    engine->rpmCalculator.getRevolutionCounterSinceStart() >= idleTimingPidAfterStartCycles;
+    engine->fuelComputer.running.timeSinceCrankingInSecs >= idlePidActivationTime &&
+    engine->rpmCalculator.getRevolutionCounterSinceStart() >=
+        interpolate2d(clt, config->afterCrankingIACtaperDurationBins, config->afterCrankingIACtaperDuration);
 
 // sticky: взводится при выполнении условий; жёсткий сброс на выходе
-if (phase != Phase::Idling || tpsOut || !inRpmWindow)
+if (!inIdle || tpsOut)
     m_timingPidArmed = false;
-m_timingPidArmed = m_timingPidArmed || (inRpmWindow && afterStartOk);
+m_timingPidArmed = m_timingPidArmed || (inIdle && afterStartOk);
 
 if (!m_timingPidArmed) { m_timingPid.reset(); return 0; }
 ```
@@ -138,9 +141,9 @@ if (!m_timingPidArmed) { m_timingPid.reset(); return 0; }
 // ramp (существующий idleTimingSoftEntryTime) — линейное наращивание амплитуды 0→1
 m_timingPid.setErrorAmplification(interpolateClamped(
     m_crankTaperEndTime, 0.0f, m_idleTimingSoftEntryEndTime, 1.0f, timeSinceCrankingInSecs));
-// hard gate (аналог param_2/param_3) — страховка от включения сразу после пуска
-if (timeSinceCrankingInSecs < idleTimingPidAfterStartTimeSecs ||
-    getRevolutionCounterSinceStart() < idleTimingPidAfterStartCycles) { m_timingPid.reset(); return 0; }
+// hard gate — существующие: время (idlePidActivationTime) + циклы (getCrankingTaperFraction ≥ 1)
+if (timeSinceCrankingInSecs < idlePidActivationTime ||
+    getCrankingTaperFraction(clt) < 1.0f) { m_timingPid.reset(); return 0; }
 ```
 
 ### 3.4 Асимметричный slew над линейной добавкой
@@ -175,21 +178,21 @@ return m_timingPidSlewed;
 `idleAdvance` + TPS-интерполяция; конфиг `idleTimingPid_*`/`idleTimingSoftEntryTime`/
 `idlePidActivationTime`; time-based I (200 Гц).
 
-**Добавить:**
+**Добавить (только чего нет в rusEFI):**
 | Что | Тип | Зачем |
 |---|---|---|
 | `idleTimingPid_iTermMin/Max` (°) | конфиг | стоковый I-кламп −15…+20° |
-| `idleTimingPidEnableRpmLower/Upper` (об/мин) | конфиг | окно 576…840 |
-| `idleTimingPidAfterStartTimeSecs/Cycles` | конфиг | гейты послепуска |
-| `idleTimingPidSlewRiseRate/FallRate` (°/с) | конфиг | асимметричный slew |
+| `idleTimingPidSlewRiseRate/FallRate` (°/с) | конфиг | асимметричный slew (настраиваемый) |
 | `m_timingPidArmed` (sticky) + `m_timingPidSlewed` (float) | состояние | защёлка + состояние slew |
 | загрузка `iTermMin/Max` в `m_timingPid` | код `init()`/`onConfigurationChange` | |
+
+**Переиспользовать (НЕ дублировать):** детектор ХХ — `Phase::Idling`; время — `idlePidActivationTime`/`idleTimingSoftEntryTime`; циклы — `afterCrankingIACtaperDuration`.
 
 ---
 
 ## 5. Пошаговый план
 
-### Фаза 0 — только `21129.msq` (без кода)
+### Фаза 0 — только `21129-1.msq` (без кода)
 1. `useIdleTimingPidControl` = yes.
 2. `idleTimingPid_pFactor` = 0.4004, `iFactor` = 0.0519, `dFactor` = 0.
 3. `idleTimingPid_minValue` = −15, `maxValue` = +20.
@@ -205,8 +208,8 @@ return m_timingPidSlewed;
 - `idle_thread.cpp` `init()`: `m_timingPid.iTermMin/Max = engineConfiguration->...`.
 - Регенерация `engine_configuration_generated_structures_*.h`.
 
-### Фаза 2 — enable-гейты + защёлка (код + конфиг)
-- `rusefi_config.txt`: поля окна RPM + послепуска.
+### Фаза 2 — enable-гейты + защёлка (код)
+- Без новых конфиг-полей: детектор ХХ — `Phase::Idling`; время — `idlePidActivationTime`; циклы — `afterCrankingIACtaperDuration`.
 - `idle_thread.h`: `bool m_timingPidArmed` (и `float m_timingPidSlewed` для фазы 3).
 - `idle_thread.cpp` `getIdleTimingAdjustment()`: §3.2/§3.3 (окно, hard-гейты, защёлка), сброс при
   уходе из Idling / выходе из окна / нажатии педали.
@@ -235,15 +238,16 @@ return m_timingPidSlewed;
 | `idleTimingPid_iTermMin/Max` | (нет) | **−15 / +20** (новые) |
 | `idleTimingSoftEntryTime` | 0.0 | **1–2 с** |
 | `idlePidActivationTime` | 0.0 | **1–2 с** |
-| `idleTimingPidEnableRpmLower/Upper` | (нет) | **576 / 840** (новые) |
-| `idleTimingPidAfterStartTimeSecs/Cycles` | (нет) | **≈1–2 с / ≈N** (новые) |
 | `idleTimingPidSlewRiseRate/FallRate` | (нет) | **калибр., °/с** (новые) |
 
 ---
 
 ## 7. Результаты доработки анализа (декомпиляция, 2026-12-05)
 
-1. ✅ **Окно RPM `0x6b6` = rpm×16 → 576…840 об/мин** (1 LSB = 1/16 об/мин), подтверждено. НЕ ÷2.
+1. ⚠️ **Окно RPM `0x6b6`** — трактовка «rpm×16 → 576…840 об/мин» **НЕ подтверждена** (`.clb`-совпадения нет;
+   `param_1`=фильтрованные обороты подтверждён, но формат ×16/×8/×2 не закрыт; верхняя граница 13440=840×16
+   совпадает с целевыми оборотами ХХ — подозрительно). **В rusEFI использовать флаг idle (`Phase::Idling`),
+   а не отдельное окно RPM.**
 2. ✅ **Гейты послепуска** — **использовать текущие значения из msq** (не стоковые `0x6b7`/`0x6b8`):
    время — `idlePidActivationTime` / `idleTimingSoftEntryTime`; циклы — `afterCrankingIACtaperDuration`
    (таблица циклов после пуска). Стоковый числовой масштаб (`0x6b7`=20/`0x6b8`=150) не нужен.
@@ -269,8 +273,8 @@ return m_timingPidSlewed;
 
 ## 8. Уточнения реализации (по замечаниям)
 
-- **Не дублировать конфиг**: окно RPM — из существующих целевых оборотов ХХ + `idlePidRpmUpperLimit`;
-  гейт циклов — из `afterCrankingIACtaperDuration` (таблица циклов после пуска); время —
+- **Не дублировать конфиг**: детектор ХХ — флаг `Phase::Idling` (существующая логика, гистерезис
+  `idlePidRpmUpperLimit`/`idlePidRpmDeadZone`); гейт циклов — `afterCrankingIACtaperDuration`; время —
   `idlePidActivationTime` / `idleTimingSoftEntryTime`.
 - **Работать с `21129-1.msq`** (текущие значения: `useIdleTimingPidControl=yes`, `p=0.02`, `i=0.05`,
   `d=0`, `min=-5`, `max=60`, `idlePidRpmUpperLimit=500`, `afterCrankingIACtaperDuration`=0×6,
