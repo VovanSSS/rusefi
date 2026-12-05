@@ -1963,6 +1963,11 @@ air/torque side in docs/m749_throttle_idle_*.md):
 - **Idle УОЗ PID implementation plan** (closest-to-stock smoothing/rate-limit/gates,
   WITHOUT torque model; pseudocode + new config fields) —
   `docs/m749_idle_timing_pid_plan.md`.
+- **Calibration decoding gotchas (non-УОЗ, 2026-12-05):** RPM calibration = Q1 (÷2) but
+  runtime filtered signal = rpm×16 (`rpm×2 → ×5 → ×2/5 → ×8`); `rebind_moment.py` reads only
+  `raw[0]` for N-element scalars (false matches); knock tables `0x252..0x26c` use a different
+  descriptor format; УОЗ maps use LSB 0.375° (not power-of-2). See
+  `docs/m749_calib_decoding_workflow.md` §9.
 
 ## Building in a git worktree (merge validation)
 

@@ -149,15 +149,16 @@ it does **not** equal the decode Q (÷8192), confirming metadata Q is not author
 | P gain | 0x6b2 | 205 | **0.4004 °/rpm** (÷512, Q9) |
 | I gain | 0x6b3 | 17 | **0.001038 °/rpm/tick** (÷16384, Q14) = **0.0519 °/rpm/s** @ 50 Hz |
 | I clamp | 0x6b4 / 0x6b5 | [−960, 1280] | **−15 … +20 °** (÷64, Q6) |
-| RPM window | 0x6b6 | [9216, 13440] | **4608 … 6720 rpm** (÷2, Q1) |
+| RPM window | 0x6b6 | [9216, 13440] | **576 … 840 rpm** (÷16, runtime rpm×16) |
 
 Notes:
 
 - 0x6b2 / 0x6b3 are single scalars; 0x6b4 / 0x6b5 are 2-element arrays `[lower, upper]`,
   both `[−960, 1280]` in this tune (used in two mode branches of the loop).
-- 0x6b6 is a 2-element `[lower, upper]` engine-speed window gating the loop; reported at
-  the calibration rpm convention Q1 (÷2). The stock's *runtime* RPM fixed-point may differ
-  from calibration Q1, so treat this as a plausibility band and confirm against live logs.
+- 0x6b6 is a 2-element `[lower, upper]` engine-speed window gating the loop, in the **runtime
+  rpm×16** fixed-point (NOT calibration Q1): 9216/16=576, 13440/16=840 → **576…840 rpm** (upper =
+  warm idle target 840). Confirmed by the full scale chain `rpm×2 → ×5 → ×2/5 → ×8` (see
+  `m749_idle_ignition_analysis.md` §7/§8).
 - I is reported both per-tick (20 ms) and per-second (×50), matching the task's `0.052 °/rpm/s`.
 
 ---
