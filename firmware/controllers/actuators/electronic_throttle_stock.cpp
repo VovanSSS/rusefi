@@ -58,6 +58,18 @@ float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t
 	float i2in = interpolate2d(m_ref2 - actual, config->etbStockI2Bins, config->etbStockI2Values);
 	float i2cl = interpolate2d(actual - r, config->etbStockI2ClampBins, config->etbStockI2ClampValues);
 	m_i2Accum = clampF(config->etbStockI2LimitMin, m_i2Accum + i2in * i2cl, config->etbStockI2LimitMax);
+
+	// Stock I2 deadband reset (FUN_08021920 @ 0x08021BF2..0x08021C12): when the coarse
+	// target B sweeps across the reference consensus r within one cycle (r between the
+	// one-cycle-delayed ref2 and B) AND the per-cycle step |B - ref2| exceeds 0x25 =
+	// 0.14453125 % (editable as config->etbStockI2Deadband), zero the I2 accumulator.
+	// This is anti-windup for target steps; it runs after the symmetric clamp (0x140),
+	// exactly as in stock.
+	float bStep = fabsf(B - m_ref2);
+	bool i2Crossed = (m_ref2 <= r && r <= B) || (B <= r && r <= m_ref2);
+	if (i2Crossed && bStep > config->etbStockI2Deadband) {
+		m_i2Accum = 0;
+	}
 	float I2 = m_i2Accum;
 
 	// D (0x142) is also indexed by (ref2 - actual) × (actual - r); data all-zero here.
@@ -210,6 +222,8 @@ void setDefaultEtbStockParameters() {
 	copyArray(config->etbStockI2ClampValues, i2ClampValues);
 	config->etbStockI2LimitMin = -0.3125f;
 	config->etbStockI2LimitMax = 0.3125f;
+	// Stock I2 deadband reset threshold: 0x25 = 37 raw counts = 0.14453125 %.
+	config->etbStockI2Deadband = 37.0f / 256.0f;
 
 	copyArray(config->etbStockDBins, i2Bins);
 	copyArray(config->etbStockDValues, dValues);

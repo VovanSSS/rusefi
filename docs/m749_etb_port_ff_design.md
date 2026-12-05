@@ -1,6 +1,6 @@
 # M74.9 → rusEFI: Porting the stock ETB feed-forward (design)
 
-> ⚠️ **SUPERSEDED (2026-12-04).** The claim below that опора (`DAT_08021d2c`) is a
+> ⚠️ **SUPERSEDED (2026-12-04).** The claim below that опора (`DAT_08021d2c` = RAM `0x20001C90`) is a
 > "slowly-moving learned hold" is **WRONG**. Disassembly (2026-12-04): опора is a
 > **memoryless redundant-TPS consensus**; the "learned hold" is a *different* one-shot
 > autozero state (D/E `0x20001C16` / `0x20001C18`) blended into the consensus input in

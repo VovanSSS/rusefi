@@ -127,7 +127,7 @@ From `docs/m749_etb_port_position_controller.md §1.7-1.9` and
 ```
 I2in(curve 0x13e, axis = reference − actual)
       → × I2-clamp (0x13f, all 1.0 = disabled)
-      → accumulator (RAM DAT_08021d4c)
+      → accumulator (DAT_08021d4c → RAM 0x20001CA0)
       → dead-zone/limit (0x140 = [0, −0.15625])
       → I2 term added into Σ (P + I + I2 + FF + D)
 ```

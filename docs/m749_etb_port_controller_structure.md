@@ -84,6 +84,14 @@ rusEFI_duty_percent = −out · 100                        # negate (positive=cl
    `±0.3125` (`0x140` raw 32-bit `[−1280<<16, +1280<<16]`, contribution `>>15` = ±2560 Q13).
    The per-step input is `C_0x13e(ref2−a) · C_0x13f(a−r)`; the clamp `0x13f` is all 1.0
    in this calibration (effectively disabled).
+   **I2 deadband reset** (anti-windup, ported 2026-12-05): after the clamp, if the reference
+   consensus `r` lies between the one-cycle-delayed `ref2` and the current coarse `B`
+   (`min(B,ref2) ≤ r ≤ max(B,ref2)`, i.e. the target swept across the consensus) **and** the
+   per-cycle step `|B − ref2|` exceeds `0x25` = 37 raw position counts = `37/256 = 0.14453125 %`,
+   the accumulator is zeroed. `0x25` is a hard-coded **literal immediate** in `FUN_08021920`
+   (`cmp.w r9,#0x25` @ `0x08021C08`), not a calibration scalar; the gate `r` is read from
+   `0x20003CCE` (a per-cycle copy of the опора `0x20001C90`). The reset runs after the `0x140`
+   clamp and before the sum reads the accumulator (`@ 0x08021C12`).
 4. **"D" is a positional term, not a derivative.** Despite the label, it is
    `C_0x142(ref2−a) · C_0x143(a−r)` — two position-indexed curves multiplied. All `0x142`
    data is zero in this calibration, so it is disabled; the structure is kept.

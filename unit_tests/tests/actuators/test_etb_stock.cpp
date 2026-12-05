@@ -157,15 +157,14 @@ TEST(EtbStockRegulator, SlewLimiterRampsCoarseTarget) {
 	setDefaultEtbStockParameters();
 	isolateI2();
 
-	// Prime at target=9, actual=10: the first call seeds B = A = ref2 = 9 and winds I2
-	// by C(9 - 10) = C(-1) = +0.002686 (closing direction).
+	// One-cycle delay: prime at target=9.95 (blade above target -> closing), then step to
+	// 10.05 (blade below target -> opening). The step crosses the reference (=10) but stays
+	// within the I2 deadband (0.1 < 0.14453125), so the deadband reset does NOT fire; I2 is
+	// still fed by the DELAYED ref2 (=9.95 -> C(-0.05) = +0.000488, closing) rather than the
+	// instantaneous target (=10.05 -> C(+0.05) = -0.000488, opening). Output stays closing.
 	EtbStockRegulator delayed;
-	delayed.getOutput(9, 10, 10, 14);
-
-	// Step to target=11. On this call ref2 is still the PREVIOUS B (=9), so the I2
-	// input is C(9 - 10) = +0.002686 (still closing), NOT C(11 - 10) = -0.002686
-	// (the instantaneous target's opening direction).
-	float stillClosing = delayed.getOutput(11, 10, 10, 14);
+	delayed.getOutput(9.95f, 10, 10, 14);
+	float stillClosing = delayed.getOutput(10.05f, 10, 10, 14);
 	EXPECT_LT(stillClosing, 0.0f);
 
 	// A large step must not pass through the slew limiter instantly: seed at target=0
@@ -175,6 +174,34 @@ TEST(EtbStockRegulator, SlewLimiterRampsCoarseTarget) {
 	EXPECT_NEAR(0.0f, ramp.getOutput(0, 0, 0, 14), 1e-6f);
 	float firstStep = ramp.getOutput(50, 0, 0, 14);
 	EXPECT_NEAR(0.0f, firstStep, 1e-6f);
+}
+
+// The stock "I2 deadband reset" (FUN_08021920 @ 0x08021BF2..0x08021C12): when the coarse
+// target B crosses the reference consensus r within one cycle AND the per-cycle target step
+// |B - ref2| exceeds 0x25 = 37 counts = 0.14453125 %, the I2 accumulator is zeroed
+// (anti-windup on target steps). With only I2 active, a large crossing step yields exactly 0.
+TEST(EtbStockRegulator, I2DeadbandResetOnTargetStepCrossingReference) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+	isolateI2();
+
+	// Wind I2 up at a stationary closing error (target below actual): ref2 = 9,
+	// C(9 - 10) = C(-1.0) = +0.002686 accumulates.
+	EtbStockRegulator resetReg;
+	resetReg.getOutput(9, 10, 10, 14);
+
+	// Step to 11: B jumps 9 -> 11, r = 10 lies between ref2 (9) and B (11), and
+	// |B - ref2| = 2 > 0.14453125 -> I2 is reset to 0 -> output exactly 0.
+	float afterBigStep = resetReg.getOutput(11, 10, 10, 14);
+	EXPECT_NEAR(0.0f, afterBigStep, 1e-6f);
+
+	// A sub-deadband crossing step must NOT reset: prime at 9.95, then step to 10.05
+	// (crosses 10, but |10.05 - 9.95| = 0.1 <= 0.14453125). I2 survives (still closing),
+	// so the output is non-zero (anti-stiction floor -3), not 0.
+	EtbStockRegulator noReset;
+	noReset.getOutput(9.95f, 10, 10, 14);
+	float afterSmallStep = noReset.getOutput(10.05f, 10, 10, 14);
+	EXPECT_NEAR(-3.0f, afterSmallStep, 0.01f);
 }
 
 // For a saturated input the magnitude is capped by the duty clamp at

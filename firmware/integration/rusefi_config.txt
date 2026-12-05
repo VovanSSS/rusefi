@@ -2111,6 +2111,7 @@ float[TMF_RATIO_SIZE x TMF_SIZE] tmfTable;;"", 1, 0, 0, 255, 2
 		float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2ClampValues;stock ETB I2 clamp-curve values;"", 1, 0, 0, 2, 4
 		float etbStockI2LimitMin;stock ETB I2 lower limit;"", 1, 0, -1, 0, 4
 		float etbStockI2LimitMax;stock ETB I2 upper limit;"", 1, 0, 0, 1, 4
+		float etbStockI2Deadband;stock ETB I2 deadband reset threshold;"%", 1, 0, 0, 1, 4
 		float[ETB_STOCK_I2_CURVE_SIZE] etbStockDBins;stock ETB D-curve bins;"%", 1, 0, -5, 5, 3
 		float[ETB_STOCK_I2_CURVE_SIZE] etbStockDValues;stock ETB D-curve values;"", 1, 0, -2, 2, 4
 		float[ETB_STOCK_I2_CURVE_SIZE] etbStockDScaleBins;stock ETB D-scale bins;"%", 1, 0, -5, 5, 3
