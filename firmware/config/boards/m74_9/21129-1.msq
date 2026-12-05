@@ -5932,8 +5932,8 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261103" nPages="1" signature="rusEFI m74_9-etb-stock-regulator.2026.12.05.m74_9.176953319" version="5.0"/>
-    <bibliography author="rusEFI 20261103" writeDate="date"/>
+    <versionInfo firmwareInfo="20261205" nPages="1" signature="rusEFI m74_9-etb-stock-regulator.2026.12.05.m74_9.176953319" version="5.0"/>
+    <bibliography author="rusEFI 20261205" writeDate="date"/>
     <settings/>
     <userComments/>
 </msq>
