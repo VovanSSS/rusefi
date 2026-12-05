@@ -2309,7 +2309,7 @@
         <constant digits="0" name="idlerpmpid_iTermMax" units="">20</constant>
         <constant digits="0" name="idlerpmpid_iTermMin" units="">-20</constant>
         <constant digits="0" name="idleRpmPid_maxValue" units="">6</constant>
-        <constant digits="0" name="idleRpmPid_minValue" units="">-4</constant>
+        <constant digits="0" name="idleRpmPid_minValue" units="">0</constant>
         <constant digits="0" name="idleRpmPid_offset" units="">0</constant>
         <constant digits="0" name="idleRpmPid_periodMs" units="ms">0</constant>
         <constant digits="4" name="idleRpmPid_pFactor" units="">0.001</constant>
