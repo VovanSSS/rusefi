@@ -5059,7 +5059,7 @@
         <constant digits="1" name="tpsDecelEnleanmentThreshold" units="%/sample">0.0</constant>
         <constant digits="0" name="tpsErrorDetectionTooHigh" units="%">110</constant>
         <constant digits="0" name="tpsErrorDetectionTooLow" units="%">-10</constant>
-        <constant digits="3" name="tpsExpAverageAlpha" units="">1.0</constant>
+        <constant digits="3" name="tpsExpAverageAlpha" units="">0.5</constant>
         <constant digits="1" name="tpsExpAverageResetThreshold" units="%">0.0</constant>
         <constant digits="0" name="tpsExpAverageResetTimeMs" units="ms">0</constant>
         <constant digits="2" name="tpsMax" units="V">0.38</constant>
