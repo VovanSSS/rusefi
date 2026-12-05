@@ -1957,6 +1957,9 @@ air/torque side in docs/m749_throttle_idle_*.md):
   charge/dwell `FUN_0801c2c4` → TIM8 CCR2 `0x40010438`. `0x20003D42`=tooth freq
   (180 MHz/period), `0x20003D44`=RPM — both NOT УОЗ. Reserve `0x200040EC` enters the
   moment chain + dwell, NOT the base advance directly.
+- **Stock-vs-rusEFI УОЗ gap analysis** (idle + non-idle, incl. knock tables
+  `0x252..0x26c` + controller `FUN_08025d8c`, and the concrete `21129.msq` changes) —
+  `docs/m749_ignition_stock_vs_rusefi.md`.
 
 ## Building in a git worktree (merge validation)
 
