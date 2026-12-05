@@ -279,3 +279,62 @@ return m_timingPidSlewed;
 - **Знак**: выход ПИД применять как `timingPidCorrection = +reserve` (БЕЗ инверсии, совпадает с rusEFI).
 - **Java-консоль + графики**: добавить конфигурацию по аналогии со сток ETB, онлайн-конфигурацию,
   и те же графики в логе, что для ETB.
+
+## 9. Java-консоль, логи и burn (по аналогии с ETB)
+
+### 9.1 Редактируемые параметры в консоли (конфиг-поля `rusefi_config.txt` → `.ini`)
+
+Все поля ниже попадают в генерируемый `.ini` (TunerStudio/Java-консоль) и редактируются онлайн.
+Группа «Idle → Ignition timing PID»:
+
+| Поле | Тип | Ед. | Назначение | Статус |
+|---|---|---|---|---|
+| `useIdleTimingPidControl` | bit | — | вкл/выкл контур | есть |
+| `idleTimingPid_pFactor` | float | °/rpm | P-усиление | есть |
+| `idleTimingPid_iFactor` | float | °/rpm/с | I-усиление | есть |
+| `idleTimingPid_dFactor` | float | — | D (не нужен) | есть |
+| `idleTimingPid_minValue` | float | ° | нижний кламп выхода | есть |
+| `idleTimingPid_maxValue` | float | ° | верхний кламп выхода | есть |
+| `idleTimingPid_iTermMin` | int16 | ° | I-кламп низ | **добавить** |
+| `idleTimingPid_iTermMax` | int16 | ° | I-кламп верх | **добавить** |
+| `idleTimingPidSlewRiseRate` | float | °/с | slew рост | **добавить** |
+| `idleTimingPidSlewFallRate` | float | °/с | slew спад | **добавить** |
+| `idleTimingSoftEntryTime` | float | с | плавное включение (ramp) | есть |
+| `idlePidActivationTime` | float | с | гейт после пуска (время) | есть (переисп.) |
+| `idlePidRpmUpperLimit` | int16 | RPM | верх ХХ | есть (переисп.) |
+| `idlePidRpmDeadZone` | int | RPM | мёртвая зона | есть (переисп.) |
+| `useSeparateAdvanceForIdle` | bit | — | отдельная idle-таблица УОЗ | есть |
+
+### 9.2 Таблицы (кривые)
+
+| Таблица | Тип | Ось | Назначение |
+|---|---|---|---|
+| `idleAdvance` / `idleAdvanceBins` | кривая 8 т. | rpm | фактический УОЗ на ХХ |
+| `afterCrankingIACtaperDuration` / `...Bins` | кривая 6 т. | CLT | циклы после пуска (переисп. для гейта) |
+
+### 9.3 Графики в логе (как для ETB)
+
+ETB-поля заданы в `firmware/controllers/actuators/electronic_throttle.txt` (структура
+`electronic_throttle_s`) с категорией `@@GAUGE_CATEGORY_ETB@@`; они автоматически попадают в MLG-лог
+(`log_fields_generated.h` / `sensors.java`) и рисуются на графиках. По аналогии добавить в live-data
+структуру idle (`idle_state_s`/`ignition_state_s`) и output-каналы:
+
+| Поле | Ед. | Что |
+|---|---|---|
+| `idleTimingPidOutput` | ° | выход ПИД (резерв) |
+| `idleTimingPidError` | rpm | ошибка `target − rpm` |
+| `idleTimingPidTarget` | rpm | целевые обороты ХХ |
+| `idleTimingPidActive` | — | флаг разрешения (защёлка) |
+| `idleTimingPidSlewed` | ° | выход после slew |
+
+Уже есть поле `timingPidCorrection` («Idle: Timing adjustment», категория «Timing») — достаточно как
+базовый канал; остальные добавить в ту же категорию «Timing» (или новую «Idle timing»).
+
+### 9.4 Применение в рантайме (burn)
+
+- Все поля — в `rusefi_config.txt`, т.е. **онлайн-конфигурируемы**: попадают в `.ini` и применяются по
+  Burn (запись страницы настроек) без перезагрузки.
+- Поля ПИД (`idleTimingPid_*`, включая новые `iTermMin/Max`/`SlewRise/FallRate`) перечитываются в
+  `IdleController::init()` / `onConfigurationChange()` (как уже делает `getIdleTimingAdjustment`), чтобы
+  burn применялся на лету.
+- Таблицы `idleAdvance` / `afterCrankingIACtaperDuration` — кривые, тоже burn-онлайн.
