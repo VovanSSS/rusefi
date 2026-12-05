@@ -64,6 +64,21 @@ firmware/config/boards/m74_9/compile_m74_9.sh
 > Always run `bash firmware/config/boards/m74_9/compile_m74_9.sh` (or source the
 > meta-info env yourself before `gmake`). Learned 2026-11-04.
 
+- **macOS build: hex2dfu is a Linux ELF by default.** `bundle.mk` sets
+  `H2D = ../misc/encedo_hex2dfu/hex2dfu.bin`, which macOS cannot execute
+  (`cannot execute binary file`, exit 126). Pass the Mach-O arm64 build instead:
+  `bash firmware/config/boards/m74_9/compile_m74_9.sh H2D=../misc/hex2dfu/hex2dfu.mac`.
+  `misc/hex2dfu/hex2dfu.mac` is checked in; do NOT commit the `H2D=` override.
+- **Stale `page_4_generated.h` static_assert.** If the build dies with
+  `static_assert(sizeof(page4_s) == <old>)` (e.g. `(2220 == 1268)`) after the table
+  sizes changed, regenerate the single-board config first — it also rewrites the
+  shared `page_*_generated.h` for this board:
+  `cd firmware && bash gen_config_board.sh config/boards/m74_9 m74_9`, then rebuild.
+  The full `gen_config.sh` is NOT needed and takes much longer.
+- **Run the unit tests** (before/after the firmware build) with
+  `cd unit_tests && ./test.sh EtbStockRegulator` (or a test name; `./test.sh` runs
+  all). Tests are host-only, they do NOT produce firmware images.
+
 - Steps: `gmake -j12` (main app, links at 0x08010000/0x08090000) ->
   `gmake -C bootloader -r SUBMAKE=yes` (OpenBLT second-stage, vectors 0x08001000,
   entry 0x08080000) -> `config/boards/m74_9/bin/m749_image.py` merges BOTH ELFs
@@ -1813,6 +1828,8 @@ See also .junie/guidelines.md file
 
 
 ## Idle (ETB) State Machine & Scaling
+
+- **Stock ETB position loop (RE 2026-12-05):** the loop rate is **calibration-driven, NOT a hardcoded 500 Hz** — `ETB_LOOP_FREQUENCY 500` in rusEFI is unconfirmed in the binary (SYSCLK=240 MHz, TIM2=30 MHz, period in `desc+0x14` from map `0x4d6`, estimate ~20–50 Hz). Stock `actual` (feedback) = redundant TPS consensus with **per-channel median-of-5** input filtering; the опора `reference` uses a 2-sample moving average → `actual ≠ reference` in stock, but rusEFI collapses both to `Sensor::get(Tps1)`. See `docs/m749_etb_tuning_session_record.md` «Сессия 5».
 
 - Cranking (rpm < cranking_rpm): open loop, position = `cltCrankingCorr` x `etbIdleThrottleRange` / 100. CrankToIdleTaper lasts `afterCrankingIACtaperDuration` ENGINE CYCLES (720 deg each); `RpmCalculator::getRevolutionCounterSinceStart()` counts cycles, not revolutions, despite the name. Idling phase: open loop base + RPM PID, PID held off for `idlePidActivationTime` SECONDS after Idling entry (this is the "20 s open loop then closed" behavior). `fuelClosedLoopCorrectionEnabled` (lambda STFT) is a separate switch, often disabled on bench tunes.
 - Cranking and idle tables share ONE scale: actual ETB opening = table % x `etbIdleThrottleRange` / 100 (`EtbController::getSetpointEtb`, `etbIdleAddition`). Raising the range to give warm idle headroom REQUIRES dividing `cltCrankingCorr` by the same factor to preserve cranking openings (m74_9: range 2->8, corr /4).

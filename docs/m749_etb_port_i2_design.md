@@ -5,6 +5,8 @@
 > indexed by `ref2 − actual` (previous-cycle target − actual = **error**), not
 > `reference − actual`; and its clamp `0x140` is **symmetric ±0.3125** (= ±2560 Q13),
 > not one-sided `[0, −0.15625]`. See `m749_etb_tuning_session_record.md` «Сессия 3».
+> **Also (2026-12-05):** the «fixed 2 ms / 500 Hz loop» assumption used below is
+> **unconfirmed** — the stock loop rate is calibration-driven (see «Сессия 5»).
 > The historical analysis below is retained as-is.
 
 **Scope:** decide whether and how to port the stock position-controller's second,

@@ -5,7 +5,32 @@
 
 #include "pch.h"
 
+#include <cmath>
+
 #include "electronic_throttle_stock.h"
+
+void EtbStockRegulator::filterPosition(float ch1, float ch2, float& actual, float& reference) {
+	// Non-finite channels (or NaN) must not advance the filters — skip the cycle so
+	// a single bad sample can't poison the median/MA2 history.
+	if (!std::isfinite(ch1) || !std::isfinite(ch2)) {
+		return;
+	}
+
+	m_actualCh1.add(ch1);
+	m_actualCh2.add(ch2);
+
+	// actual = consensus of the per-channel 5-sample medians (outlier-rejecting).
+	actual = 0.5f * (m_actualCh1.get() + m_actualCh2.get());
+
+	// reference = consensus of the per-channel 2-sample moving averages
+	// (current + previous), i.e. a lightly-smoothed version of the same signal.
+	const float r1 = 0.5f * (ch1 + m_prevCh1);
+	const float r2 = 0.5f * (ch2 + m_prevCh2);
+	reference = 0.5f * (r1 + r2);
+
+	m_prevCh1 = ch1;
+	m_prevCh2 = ch2;
+}
 
 float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t reference, float ub) {
 	float r = reference;
@@ -133,6 +158,11 @@ void EtbStockRegulator::reset(const char*) {
 	m_targetA = 0;
 	m_prevRawTarget = 0;
 	m_slewInitialized = false;
+
+	m_actualCh1.reset();
+	m_actualCh2.reset();
+	m_prevCh1 = 0;
+	m_prevCh2 = 0;
 }
 
 void setDefaultEtbStockParameters() {

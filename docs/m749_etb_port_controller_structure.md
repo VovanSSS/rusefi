@@ -21,7 +21,7 @@ Conventions below (from `m749_etb_port_position_controller.md` §0):
 - **Position/error axis:** `25600 counts = 100 %`, so `% = raw / 256`.
 - **Curve DATA** is **Q13**: `value = raw / 8192` (dimensionless).
 - **Battery-voltage axis:** `V ≈ raw / 820`.
-- The controller runs at **500 Hz / 2 ms** (`ETB_LOOP_FREQUENCY`), same as rusEFI.
+- The controller runs at **500 Hz / 2 ms** in rusEFI (`ETB_LOOP_FREQUENCY`). ⚠️ The **stock** loop rate is calibration-driven, not a hardcoded constant — `500 Hz` is unconfirmed in the binary (estimate ~20–50 Hz; see `m749_etb_tuning_session_record.md` «Сессия 5»).
 - All curve reads are **linear interpolation** over the listed bins, except the indexed
   arrays (`0x13c`, `0x140`, `0x49e`, `0x49f`, `0x146`) which are direct index selects.
 
@@ -33,8 +33,8 @@ Notation:
 | `B` | **coarse** rate-limited target (RAM `0x20001CBA`) | % |
 | `A` | **fine** rate-limited target (RAM `0x20001CB8`) | % |
 | `ref2` | previous-cycle `B` (RAM `0x20001CBC`) | % |
-| `a` | actual position = redundant consensus `0.5·(ch1+ch2)` (RAM `0x20003CEA`) | % |
-| `r` | **опора** — reference position = the SAME consensus, separate writer (RAM `0x20001C90`) | % |
+| `a` | actual position = redundant consensus `0.5·(ch1+ch2)`, inputs **median-of-5** filtered (RAM `0x20003CEA`) | % |
+| `r` | **опора** — reference position = the SAME consensus, inputs **2-sample moving-average** filtered (RAM `0x20001C90`) | % |
 | `e = t − a` | raw error (FF input) | % |
 | `prev_e` | previous-cycle fine error `(A − a)` (RAM `0x20001C8C`) | % |
 | `Δe = (A − a) − prev_e` | change of fine error (P input) | % |
@@ -127,11 +127,14 @@ consensus**, NOT a filtered state. Two terms are measured relative to it:
 > 12800` = full scale in controller units. In rusEFI this maps to the redundant TPS
 > consensus `0.5·(tps1 + tps2)` (already available), recomputed each cycle.
 
-> ✅ **Note (2026-12-04, disasm).** `actual` is ALSO the redundant consensus
-> `0.5·(ch1 + ch2)` (RAM `0x20003CEA`, written by `FUN_08021004`), **not** the primary
-> sensor — so `r` and `a` are the same value to stock resolution; in rusEFI both map to
-> `Sensor::get(Tps1)`. The "slowly-moving learned hold" mentioned elsewhere is a
-> *different* one-shot autozero latch (RAM `0x20001C16`/`0x20001C18`), not the опора.
+> ✅ **Note (2026-12-05, disasm).** `actual` (RAM `0x20003CEA`, written by `FUN_08021004`) is
+> the redundant consensus `0.5·(ch1 + ch2)` with per-channel **median-of-5** input filtering,
+> **not** the primary sensor. `r` (опора) is the same consensus but with **2-sample
+> moving-average** input filtering — so `actual ≠ r` (they differ by differently-filtered
+> high-frequency content). In the stock calibration the `actual − r` term is effectively
+> disabled (I2-clamp `0x13f` all 1.0, D `0x142` all 0). The "slowly-moving learned hold"
+> mentioned elsewhere is a *different* one-shot autozero latch (RAM `0x20001C16`/`0x20001C18`),
+> not the опора.
 
 ### 1.4 Target reference generator (slew-rate limiter, `A`/`B`/`ref2`)
 
@@ -299,8 +302,9 @@ each cycle `r = clamp((ch1 + ch2)/2, 0, 0x3200)`, each channel a gain-corrected 
 (gain `0x135`/`0x136`, rest offsets). No LPF, no time constant, no rate limiter.
 
 rusEFI mapping:
-- `actual = Sensor::get(Tps1)` — the redundant TPS consensus (NOT `Tps1Primary`).
-- `r = Sensor::get(Tps1)` — the SAME consensus, recomputed each cycle (NOT stored/filtered).
+- `actual` — per-channel **median-of-5** then consensus, implemented in `EtbStockRegulator::filterPosition`
+  (reads `Tps1Primary`/`Tps1Secondary`; falls back to `observation` = `Sensor::get(Tps1)` when a channel is unavailable).
+- `r` — per-channel **2-sample moving average** then consensus (same `filterPosition`), so `actual ≠ r` as in stock.
   The stock's per-channel gain/rest-offset (`0x135`/`0x136`, live rest) is what rusEFI's
   existing TPS autozero/linearization already provides, so **no new config fields are needed**.
 - `ref2 = m_ref2` — previous-cycle target `B` (RAM `0x20001CBC`); the I2/D axis input

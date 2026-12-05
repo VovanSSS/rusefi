@@ -549,12 +549,20 @@ expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t obs
 			// below the ±0.9 clamp, so the overdrive is NOT capped.
 
 			// Stock semantics (disassembly-verified 2026-12-04):
-			//   a (actual) = redundant consensus 0.5*(ch1+ch2), written by FUN_08021004;
-			//   r (reference/опора) = the same consensus, written by a separate writer
-			//   (FUN_08020420/FUN_0808a5a4). Both map to Sensor::get(Tps1) = `observation`.
-			//   (The earlier "actual = primary" reading was wrong — see session record.)
+			//   a (actual) = redundant consensus 0.5*(median5(ch1)+median5(ch2)), written by FUN_08021004;
+			//   r (reference/опора) = the same consensus but per-channel MA2 smoothing
+			//   (FUN_08020420/FUN_0808a5a4), so in stock actual != reference.
+			// The resolved Sensor::get(Tps1) consensus (`observation`) is the fallback when
+			// either redundant channel is unavailable.
 			percent_t actual = observation;
 			percent_t reference = observation;
+
+			auto ch1 = Sensor::get(SensorType::Tps1Primary);
+			auto ch2 = Sensor::get(SensorType::Tps1Secondary);
+			if (ch1 && ch2) {
+				m_stockRegulator.filterPosition(ch1.Value, ch2.Value, actual, reference);
+			}
+
 			float batteryV = Sensor::getOrZero(SensorType::BatteryVoltage);
 			return m_stockRegulator.getOutput(target, actual, reference, batteryV);
 		}

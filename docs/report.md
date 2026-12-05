@@ -1,5 +1,34 @@
 # Work Report
 
+## 2026-12-05 - m74_9 ETB stock regulator: verify I-filter decode + tests + loop-rate/actual-signal investigation
+
+The user reported a ±3% sawtooth at `etbStockIFilterGain=0.6` (0.1 better, 0 best) and suspected
+the value 0.60 was mis-decoded or the filter mis-ported. Ghidra disassembly of `FUN_08021920` plus a
+full binary diff proves the regulator itself is correct:
+
+- I-filter scalar `0x13a` = 4915 (0x1333) = 0.59998 Q13; the filter
+  `i_prev + ((Iin − i_prev)·4915) >> 13` matches the port `m_iState += K·(iIn − m_iState)` 1:1.
+- All tables/scalars/axes/clamps (`0x49e=±1.25`, `0x49f=±0.046875`, sum ±1.5625, sign, ×64) match.
+
+Doc fixes: duty-min 0.047 -> 0.046875; output scale `-out*100` -> `-out*64` (stock 1.0 = 64% duty).
+
+Tests: added `test_etb_stock_closed_loop.cpp` (closed-loop blade model reproduces the sawtooth
+1.51/0.30/0.09% at K=0.6/0.1/0) and `test_etb_stock_coverage.cpp` (12 tests: P via fine-A delta,
+FF-scale row/col, slew, I from nonzero state, Ubat×64, I2-clamp/D-scale, P+FF/P+I). 23/23 PASSED.
+
+Root-cause candidates for «stock smooth / port sawtooth» (NOT the regulator function):
+1. Loop rate: 500 Hz NOT confirmed in the binary — stock period is calibration-driven (`desc+0x14`
+   from map `0x4d6`), estimate ~20–50 Hz (SYSCLK=240 MHz, TIM2=30 MHz). Prime suspect.
+2. `actual` signal: stock feeds per-channel median-of-5 (rusEFI has none) and keeps
+   `actual ≠ reference` (median-5 vs 2-sample MA); rusEFI collapses both to `Tps1`.
+
+Implemented (this session): `EtbStockRegulator::filterPosition` — per-channel median-of-5 for
+`actual` and 2-sample MA for `reference` (`median_filter.h`, `electronic_throttle_stock.{h,cpp}`,
+wired in `getClosedLoop`). Tests `MedianFilter` (4) + `FilterPosition*` (2). 25/25 EtbStockRegulator
++ 4/4 MedianFilter pass. EMA knob: `tpsExpAverageAlpha` (currently 1.0 = no smoothing; 0<alpha<1 to smooth).
+
+See `docs/m749_etb_tuning_session_record.md` «Сессия 5».
+
 ## 2026-12-04 (2) - m74_9 ETB stock regulator: disassembly-verified wiring fixes (I2/FF-scale/actual) — the real flap root cause
 
 The user confirmed the stock tables work perfectly on this throttle (no flap, no hang),

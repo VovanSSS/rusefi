@@ -283,3 +283,58 @@ TEST(EtbStockRegulator, ResetRestoresFreshState) {
 	EXPECT_FLOAT_EQ(freshOut, afterReset);
 	EXPECT_FLOAT_EQ(firstFresh, afterReset);
 }
+
+// filterPosition() implements the stock input shaping: actual is the consensus of
+// per-channel 5-sample medians (rejects a single outlier with no phase shift), while
+// reference is the consensus of per-channel 2-sample moving averages (current +
+// previous). A one-cycle ch1 outlier therefore leaves actual unchanged but moves
+// reference, so actual != reference in that cycle.
+TEST(EtbStockRegulator, FilterPositionMedianRejectsOutlierMa2Moves) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+
+	EtbStockRegulator reg;
+	float actual = 0;
+	float reference = 0;
+
+	// Prime both channels with five stable samples (10% position).
+	for (int i = 0; i < 5; i++) {
+		reg.filterPosition(10.0f, 10.0f, actual, reference);
+	}
+	EXPECT_FLOAT_EQ(10.0f, actual);
+	EXPECT_FLOAT_EQ(10.0f, reference);
+
+	// Single-sample outlier on ch1: the median rejects it (actual stays 10), but
+	// the MA2 reference moves toward the outlier, so the two diverge.
+	reg.filterPosition(100.0f, 10.0f, actual, reference);
+	EXPECT_FLOAT_EQ(10.0f, actual);
+	EXPECT_NEAR(32.5f, reference, 1e-6f);
+	EXPECT_NE(actual, reference);
+}
+
+// Non-finite channel inputs must not advance the filters: the previous valid state
+// (both the medians and the MA2 "previous" samples) survives a NaN cycle.
+TEST(EtbStockRegulator, FilterPositionSkipsNonFinite) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	setDefaultEtbStockParameters();
+
+	EtbStockRegulator reg;
+	float actual = -1;
+	float reference = -1;
+
+	// First valid sample: actual is the (single-sample) median = 10, while the
+	// MA2 reference uses the reset "previous" = 0, so (10 + 0) / 2 = 5.
+	reg.filterPosition(10.0f, 10.0f, actual, reference);
+	EXPECT_FLOAT_EQ(10.0f, actual);
+	EXPECT_FLOAT_EQ(5.0f, reference);
+
+	// NaN must be skipped; actual/reference are left untouched.
+	reg.filterPosition(NAN, 10.0f, actual, reference);
+	EXPECT_FLOAT_EQ(10.0f, actual);
+	EXPECT_FLOAT_EQ(5.0f, reference);
+
+	// The MA2 "previous" sample is still 10, so recovery is seamless: (10 + 10) / 2 = 10.
+	reg.filterPosition(10.0f, 10.0f, actual, reference);
+	EXPECT_FLOAT_EQ(10.0f, actual);
+	EXPECT_FLOAT_EQ(10.0f, reference);
+}
