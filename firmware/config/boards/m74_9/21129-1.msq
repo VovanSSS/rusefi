@@ -2103,7 +2103,7 @@
         <constant name="i2c4_speed">"Standart mode 100K"</constant>
         <constant digits="1" name="iacByTpsDecayTime" units="seconds">0.7</constant>
         <constant digits="1" name="iacByTpsHoldTime" units="seconds">0.2</constant>
-        <constant digits="0" name="iacByTpsTaper" units="percent">20</constant>
+        <constant digits="0" name="iacByTpsTaper" units="percent">0</constant>
         <constant cols="1" digits="1" name="iacCoasting" rows="16" units="%">
          1.0
          3.0
@@ -2295,7 +2295,7 @@
         <constant name="idleMode">"Open Loop + Closed Loop"</constant>
         <constant digits="1" name="idleParkNeutralOffset" units="%">0.0</constant>
         <constant digits="1" name="idlePidActivationTime" units="seconds">0.0</constant>
-        <constant digits="0" name="idlePidDeactivationTpsThreshold" units="%">1</constant>
+        <constant digits="0" name="idlePidDeactivationTpsThreshold" units="%">50</constant>
         <constant digits="0" name="idlePidRpmDeadZone" units="RPM">40</constant>
         <constant digits="0" name="idlePidRpmUpperLimit" units="RPM">500</constant>
         <constant name="idlePositionChannel">"NONE"</constant>
