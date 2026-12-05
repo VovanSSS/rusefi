@@ -203,6 +203,30 @@ int16_t rpmAcceleration;dRPM;"RPM acceleration/Rate of Change/ROC",1, 0, 0, 5, 2
 		uint32_t resetCounter;;"", 1, 0, 0, 10000, 0
 	end_struct
 
+! Faithful M74.9 stock ETB regulator (EtbStockRegulator) internal state: terms, inputs,
+! slew-limiter state and integrator state. Instrumentation only - the regulator logic is unchanged.
+	struct etb_stock_status_s
+		float pTerm;ETB stock P;"", 1, 0, -10, 10, 4
+		float iTerm;ETB stock I;"", 1, 0, -10, 10, 4
+		float i2Term;ETB stock I2;"", 1, 0, -10, 10, 4
+		float dTerm;ETB stock D;"", 1, 0, -10, 10, 4
+		float ffTerm;ETB stock FF;"", 1, 0, -10, 10, 4
+		float sum;ETB stock sum;"", 1, 0, -10, 10, 4
+		float duty;ETB stock duty;"%", 1, 0, -100, 100, 3
+		float rawTarget;ETB stock rawTarget;"%", 1, 0, 0, 100, 3
+		float actual;ETB stock actual;"%", 1, 0, 0, 100, 3
+		float reference;ETB stock reference;"%", 1, 0, 0, 100, 3
+		float error;ETB stock error;"%", 1, 0, -100, 100, 3
+		float delta;ETB stock de;"%", 1, 0, -100, 100, 3
+		float bTarget;ETB stock B;"%", 1, 0, 0, 100, 3
+		float aTarget;ETB stock A;"%", 1, 0, 0, 100, 3
+		float ref2;ETB stock ref2;"%", 1, 0, 0, 100, 3
+		float scalarC;ETB stock C;"", 1, 0, 0, 100, 4
+		float iState;ETB stock iState;"", 1, 0, -10, 10, 4
+		float i2Accum;ETB stock i2Accum;"", 1, 0, -10, 10, 4
+		float prevError;ETB stock prevError;"%", 1, 0, -100, 100, 3
+	end_struct
+
 	int16_t autoscale tps1Split;;"%",{1/@@PACK_MULT_PERCENT@@}, 0, 0, 0, 2
 	int16_t autoscale tps2Split;;"%",{1/@@PACK_MULT_PERCENT@@}, 0, 0, 0, 2
 	int16_t autoscale tps12Split;;"%",{1/@@PACK_MULT_PERCENT@@}, 0, 0, 0, 2
@@ -258,6 +282,7 @@ int16_t rpmAcceleration;dRPM;"RPM acceleration/Rate of Change/ROC",1, 0, 0, 5, 2
 	pid_status_s alternatorStatus
 	pid_status_s idleStatus
 	pid_status_s etbStatus
+	etb_stock_status_s etbStock
 	pid_status_s boostStatus
 	pid_status_s wastegateDcStatus
 

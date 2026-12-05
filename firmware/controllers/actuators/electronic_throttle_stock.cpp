@@ -81,6 +81,30 @@ float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t
 	else if (out < 0) out = clampF(-config->etbStockDutyMax, out, -config->etbStockDutyMin);
 	else              out = 0;
 
+#if EFI_TUNER_STUDIO
+	// Expose the stock regulator's internal state as output channels for tuning/diagnostics.
+	auto& st = engine->outputChannels.etbStock;
+	st.pTerm = P;
+	st.iTerm = I;
+	st.i2Term = I2;
+	st.dTerm = D;
+	st.ffTerm = ff;
+	st.sum = sum;
+	st.duty = -out * 64.0f;
+	st.rawTarget = rawTarget;
+	st.actual = actual;
+	st.reference = r;
+	st.error = e;
+	st.delta = de;
+	st.bTarget = B;
+	st.aTarget = A;
+	st.ref2 = m_ref2;
+	st.scalarC = C;
+	st.iState = m_iState;
+	st.i2Accum = m_i2Accum;
+	st.prevError = m_prevError;
+#endif // EFI_TUNER_STUDIO
+
 	m_targetB = B;
 	m_targetA = A;
 	m_ref2 = B;             // one-cycle-delayed B for I2/D (stock ref2 = B)

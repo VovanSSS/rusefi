@@ -522,6 +522,7 @@ expected<percent_t> EtbController::getClosedLoopAutotune(percent_t target, perce
 expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t observation) {
 	if (m_shouldResetPid) {
 		m_pid.reset();
+		m_stockRegulator.reset("etb pid reset");
 		onTransitionEvent(TransitionEvent::EtbPidReset);
 		m_shouldResetPid = false;
 	}
