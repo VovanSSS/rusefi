@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <msq xmlns="http://www.msefi.com/:msq">
     <page/>
-    <page number="0" size="20416">
+    <page number="0" size="20432">
         <constant name="accelEnrichmentMode">"MS Adder"</constant>
         <constant name="accelerometerCsPin">"NONE"</constant>
         <constant name="accelerometerCsPinMode">"default"</constant>
@@ -1166,10 +1166,6 @@
 </constant>
         <constant digits="4" name="etbStockDutyMax" units="">1.25</constant>
         <constant digits="4" name="etbStockDutyMin" units="">0.0469</constant>
-        <constant digits="3" name="etbStockSlewStepCoarse" units="%">2.5</constant>
-        <constant digits="4" name="etbStockSlewStepFine" units="%">0.125</constant>
-        <constant digits="2" name="etbStockSlewClosedThresh" units="%">2.0</constant>
-        <constant digits="2" name="etbStockSlewOpenThresh" units="%">45.0</constant>
         <constant cols="1" digits="4" name="etbStockDValues" rows="12" units="">
          0.0
          0.0
@@ -1332,7 +1328,7 @@
          10.88
          19.88
 </constant>
-        <constant digits="3" name="etbStockIFilterGain" units="">0.6</constant>
+        <constant digits="3" name="etbStockIFilterGain" units="">0.0</constant>
         <constant cols="1" digits="4" name="etbStockIValues" rows="16" units="">
          0.375
          0.3594
@@ -1379,6 +1375,10 @@
          -0.4219
          -0.5469
 </constant>
+        <constant digits="3" name="etbStockSlewClosedThresh" units="%">2.0</constant>
+        <constant digits="3" name="etbStockSlewOpenThresh" units="%">45.0</constant>
+        <constant digits="3" name="etbStockSlewStepCoarse" units="%">2.5</constant>
+        <constant digits="4" name="etbStockSlewStepFine" units="%">0.125</constant>
         <constant cols="1" digits="2" name="etbStockUbatGainBins" rows="14" units="V">
          5.99
          6.99
@@ -2255,19 +2255,19 @@
          45.0
          45.0
          20.0
-         7.0
+         10.0
          6.0
          19.0
          18.0
 </constant>
         <constant cols="1" digits="0" name="idleAdvanceBins" rows="8" units="RPM">
          0
-         400
+         600
          700
+         800
          900
+         1000
          1100
-         1300
-         1600
          2000
 </constant>
         <constant cols="1" digits="2" name="idleFlowEstimateFlow" rows="8" units="kg/h">
@@ -2314,14 +2314,14 @@
         <constant digits="4" name="idleRpmPid_pFactor" units="">0.001</constant>
         <constant digits="0" name="idleStepperReactionTime" units="ms">3</constant>
         <constant digits="0" name="idleStepperTotalSteps" units="count">200</constant>
-        <constant digits="4" name="idleTimingPid_dFactor" units="">1.0E-4</constant>
+        <constant digits="4" name="idleTimingPid_dFactor" units="">0.0</constant>
         <constant digits="4" name="idleTimingPid_iFactor" units="">5.0E-4</constant>
         <constant digits="0" name="idleTimingPid_maxValue" units="">60</constant>
         <constant digits="0" name="idleTimingPid_minValue" units="">-15</constant>
         <constant digits="0" name="idleTimingPid_offset" units="">0</constant>
         <constant digits="0" name="idleTimingPid_periodMs" units="ms">0</constant>
         <constant digits="4" name="idleTimingPid_pFactor" units="">2.0E-4</constant>
-        <constant digits="1" name="idleTimingSoftEntryTime" units="">0.0</constant>
+        <constant digits="1" name="idleTimingSoftEntryTime" units="">0.2</constant>
         <constant cols="1" digits="0" name="idleVeLoadBins" rows="4" units="load">
          30
          40
@@ -5931,8 +5931,8 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261204" nPages="1" signature="rusEFI m74_9-etb-stock-regulator.2026.12.04.m74_9.814011705" version="5.0"/>
-    <bibliography author="rusEFI 20261204" writeDate="date"/>
+    <versionInfo firmwareInfo="20261103" nPages="1" signature="rusEFI m74_9-etb-stock-regulator.2026.12.05.m74_9.814011705" version="5.0"/>
+    <bibliography author="rusEFI 20261103" writeDate="date"/>
     <settings/>
     <userComments/>
 </msq>
