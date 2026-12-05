@@ -1925,6 +1925,39 @@ another controller; gate any trim on isIdlingOrTaper/TPS threshold). Persist
 results by hand into ignitionTable after a session - no TS-burn while driving
 (MFS stalls).
 
+## m74_9 stock idle УОЗ (ignition advance) reverse-engineered (2026-12-05, see docs/m749_idle_ignition_analysis.md)
+
+Durable facts for porting the STOCK idle ignition chain (companion to the
+air/torque side in docs/m749_throttle_idle_*.md):
+
+- **LSB of all stock УОЗ maps = 0.375° = 3/8°** (`raw = deg × 8/3`), NOT a
+  power-of-2 Q. This is why rebind-by-Q (docs/.m749_throttle_idle/rebind_moment.py)
+  finds 0 matches for ignition maps — match by `raw × 3/8` instead. Moment-model
+  УОЗ maps (`0x6d0`..`0x6d3`) are ×128 finer (`raw = deg × 1024/3`).
+- **Base idle advance** = map `0x19a` (=`0x1a8` ЧН =`0x1a9` ПМ, identical in this
+  calib), 17×17, axes rpm 500..6250 × load 50..525 mg/cycle, values 31.5..43.5°
+  (flash `0x08067648`/`0x080670C4`/`0x08067308`). Min-advance `0x19e` (−15..28.5,
+  `0x08067BF0`) / `0x1a0`; optimal `0x6d2`. All in group `0x0803C004`.
+- **Idle ignition PID** = `FUN_080a41cc` (caller `FUN_08099d1c`, NOT the idle hub
+  `FUN_0802a54e`): P=`0x6b2`=205 → **0.4004 °/rpm** (`(205·err)>>3`, Q6 ÷64°),
+  I=`0x6b3`=17 (`acc32 += 17·err·256`, Q16), I-clamp `0x6b4`/`0x6b5`=[−960,1280] =
+  **−15..+20°**, enable window `0x6b6`=[9216,13440]=**576..840 rpm** (rpm×16,
+  inferred). Output reserve УОЗ → RAM `0x200040EC` (Q6).
+- **Torque↔УОЗ efficiency** curves: `0x6cd`/`0x1bf` (identical, Q14, deviation
+  0..81/78° → 1.0..0.01), `0x6cc` (inverse, 195 pts, 57..0°), `0x1c0` (lambda).
+- **Corrections**: lambda `0x1af`=−5.25° (0.375°/LSB), fill `0x1ac` (1.0..0.30),
+  CLT `0x1ab` (0..0.857), temp `0x1a6`·`0x1a7` (=0 here), dyn `0x543`/`0x545`,
+  multiplier `0x541`. Reserve `0x200040EC` goes into the moment chain
+  (`FUN_08033a6c`/`FUN_0801a228`) and dwell (`FUN_080906a4`→`FUN_080904c0`), NOT as a
+  direct add to base advance.
+- **Spark executor (chain closed statically 2026-12-05):** УОЗ `0x20001F08` (0.375°/LSB)
+  → `FUN_08024298` (rate-limit, ×1, clamp −30..+60°) → `FUN_08023680` (base angle) →
+  `FUN_08023a94` `angle = 480−base − 0x706·freq·phase/8192/375000` (const
+  `0x165E9F81=2⁴⁷/375000`) → `0x20001FCC` → `FUN_08005eec` → TIM8 CCR1 `0x40010434`;
+  charge/dwell `FUN_0801c2c4` → TIM8 CCR2 `0x40010438`. `0x20003D42`=tooth freq
+  (180 MHz/period), `0x20003D44`=RPM — both NOT УОЗ. Reserve `0x200040EC` enters the
+  moment chain + dwell, NOT the base advance directly.
+
 ## Building in a git worktree (merge validation)
 
 - Gradle fails if the worktree directory name starts or ends with '.' ("project name must not start or end with a '.'") - name the worktree dir without dots (e.g. `wt-master`).
