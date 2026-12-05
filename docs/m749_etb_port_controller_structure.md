@@ -68,7 +68,7 @@ out     = sign(out) · clamp( |out| , 0x49f_mag , 0x49e_mag )   # magnitude clam
 Then the **boundary to rusEFI**:
 
 ```
-rusEFI_duty_percent = −out · 100                        # negate (positive=close → positive=open), scale to % duty
+rusEFI_duty_percent = −out · 64                         # negate (positive=close → positive=open); stock 1.0 → 64 %
 ```
 
 ### 1.2 Key structural points
@@ -401,7 +401,7 @@ rusEFI percent duty):
 
 ```cpp
 // inside EtbStockRegulator::getOutput, after Σ clamp, Ubat gain, duty magnitude clamp:
-return -out * 100.0f;   // positive=close → positive=open; dimensionless → % duty
+return -out * 64.0f;    // positive=close → positive=open; stock 1.0 → 64 % duty
 ```
 
 All internal curves/axes keep the stock sign (`e = t − a`, `ref2 − a`, `a − r`, `t − r`)

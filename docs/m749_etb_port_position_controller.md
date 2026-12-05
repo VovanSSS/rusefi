@@ -335,7 +335,7 @@ This is the battery-voltage compensation applied to the final duty
 | 0 | −384 | −0.046875 | negative-direction min magnitude |
 | 1 | +384 | +0.046875 | positive-direction min magnitude |
 
-Together `0x49e`/`0x49f` implement a signed deadzone clamp: `|duty| ∈ [0.047, 1.25]`
+Together `0x49e`/`0x49f` implement a signed deadzone clamp: `|duty| ∈ [0.046875, 1.25]`
 with the sign preserved.
 
 ---
@@ -416,7 +416,7 @@ Every DATA value matches the provided known-raw list (Q13, `÷8192`).
 | FF-scale | 0x13c | 9830,9830,9830,9830,8192,8192,8192,8192,8192,8192,8192,8192,8192,7782,7351,6554 | identical (row 0); row 1 differs only at cols 4–5 (9011, 8602) | ✅ |
 | out-gain | 0x145 | 9830,9830,9830,9421,9421,9175,8929,8684,8531,7782,7782,7782,7782,7782 | identical | ✅ |
 | duty max | 0x49e | −10240 (=−1.25) | [−10240, +10240] | ✅ |
-| duty min | 0x49f | −384 (=−0.047) | [−384, +384] | ✅ |
+| duty min | 0x49f | −384 (=−0.046875) | [−384, +384] | ✅ |
 
 Notes:
 - `0x140`, `0x49e`, `0x49f`, `0x146` are indexed arrays (N=2); the task lists
@@ -447,7 +447,7 @@ rusEFI ETB primitives (see `firmware/controllers/actuators/electronic_throttle.c
 | D (`0x142`) × D-scale (`0x143`) | `etb.dFactor` | D data is all-zero (disabled) in this calibration. |
 | out-gain (`0x145`) | **NEW Ubat-gain table** | new `etbUbatGainBins`/`etbUbatGainValues` (bins in V, 6…19 V) multiplying the PID output before the duty clamp. |
 | duty max (`0x49e`) | `etb.maxValue` | ±1.25 → ±125 % (or clamp 100 %). |
-| duty min (`0x49f`) | `etb.minValue` (deadzone) | ±0.047 → ±4.7 % minimum magnitude. |
+| duty min (`0x49f`) | `etb.minValue` (deadzone) | ±0.046875 → ±4.6875 % minimum magnitude. |
 | direction (`0x146`) / magnitude gain (`0x147`) | motor-driver layer (H-bridge) | handled by the DC-motor driver, not the PID; magnitude scaling = `1332·|duty|/12800`. |
 
 ---
