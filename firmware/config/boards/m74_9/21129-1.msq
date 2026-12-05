@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <msq xmlns="http://www.msefi.com/:msq">
     <page/>
-    <page number="0" size="20432">
+    <page number="0" size="20436">
         <constant name="accelEnrichmentMode">"MS Adder"</constant>
         <constant name="accelerometerCsPin">"NONE"</constant>
         <constant name="accelerometerCsPinMode">"default"</constant>
@@ -1294,9 +1294,9 @@
          1.0
          1.0
 </constant>
+        <constant digits="4" name="etbStockI2Deadband" units="%">0.1445</constant>
         <constant digits="4" name="etbStockI2LimitMax" units="">0.3125</constant>
         <constant digits="4" name="etbStockI2LimitMin" units="">-0.3125</constant>
-        <constant digits="4" name="etbStockI2Deadband" units="%">0.1445</constant>
         <constant cols="1" digits="5" name="etbStockI2Values" rows="12" units="">
          4.9E-4
          0.00269
@@ -2106,7 +2106,7 @@
         <constant digits="1" name="iacByTpsHoldTime" units="seconds">0.2</constant>
         <constant digits="0" name="iacByTpsTaper" units="percent">0</constant>
         <constant cols="1" digits="1" name="iacCoasting" rows="16" units="%">
-         1.0
+         5.0
          3.0
          3.0
          3.0
@@ -2316,13 +2316,13 @@
         <constant digits="0" name="idleStepperReactionTime" units="ms">3</constant>
         <constant digits="0" name="idleStepperTotalSteps" units="count">200</constant>
         <constant digits="4" name="idleTimingPid_dFactor" units="">0.0</constant>
-        <constant digits="4" name="idleTimingPid_iFactor" units="">0.05</constant>
+        <constant digits="4" name="idleTimingPid_iFactor" units="">5.0E-4</constant>
         <constant digits="0" name="idleTimingPid_maxValue" units="">60</constant>
         <constant digits="0" name="idleTimingPid_minValue" units="">-5</constant>
         <constant digits="0" name="idleTimingPid_offset" units="">0</constant>
         <constant digits="0" name="idleTimingPid_periodMs" units="ms">0</constant>
-        <constant digits="4" name="idleTimingPid_pFactor" units="">0.02</constant>
-        <constant digits="1" name="idleTimingSoftEntryTime" units="">0.0</constant>
+        <constant digits="4" name="idleTimingPid_pFactor" units="">2.0E-4</constant>
+        <constant digits="1" name="idleTimingSoftEntryTime" units="">0.9</constant>
         <constant cols="1" digits="0" name="idleVeLoadBins" rows="4" units="load">
          30
          40
@@ -5932,8 +5932,8 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261205" nPages="1" signature="rusEFI m74_9-etb-stock-regulator.2026.12.05.m74_9.176953319" version="5.0"/>
-    <bibliography author="rusEFI 20261205" writeDate="date"/>
+    <versionInfo firmwareInfo="20261103" nPages="1" signature="rusEFI m74_9-etb-stock-regulator.2026.12.05.m74_9.176953319" version="5.0"/>
+    <bibliography author="rusEFI 20261103" writeDate="date"/>
     <settings/>
     <userComments/>
 </msq>
