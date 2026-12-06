@@ -600,3 +600,468 @@ setDefaultCltIatStockTables();
   конвертер получает долю (0..1); `getAnalogInputDividerCoefficient()` **не трогаем**.
 - Храним `bins[]` как `X/1023` (0..1), `values[]` как °C (вариант A).
 - Напряжение подтяжки (выведено): `V_подтяжки = 2.0 · 3.3 / 1.5188 ≈ 4.35 В`.
+
+---
+
+## 13. Тесты (`unit_tests/tests/sensor/stock_ratio_temp.cpp`)
+
+> Раздел описывает **полную логику** юнит-тестов нового конвертера `StockRatioTempFunc<TSize>` и
+> интеграции флага `useStockCltSensor`. По нему можно писать тест-файл без дополнительных
+> выкладок. Имена кейсов — по образцу `TEST(StockRatio, Xxx)`. Температуры сравниваются с
+> `ASSERT_NEAR(..., EPS2D)` (`EPS2D = 0.01f`), доли — с `ASSERT_NEAR(..., EPS4D)` (`0.0001f`),
+> коды ошибок — `ASSERT_FALSE(r.Valid)` + `ASSERT_EQ(UnexpectedCode::Xxx, r.Code)`.
+>
+> ⚠️ **Важное исправление порога КЗ** (см. §13.5): в §8/§9.1 порог КЗ записан как `ratio < 0.05`.
+> Это **ошибка**: `0.05` в `ResistanceFunc` — это **вольты** (`raw < 0.05 В` — напряжение узла),
+> а не доля. В домене доли корректный порог — `0.05 В / V_подтяжки ≈ 0.0115`. Если оставить
+> `0.05`, первая точка CLT (`42/1023 = 0.041056`) попадёт в зону «КЗ» и таблица потеряет самую
+> горячую точку `123.68 °C`.
+
+### 13.1 Общий каркас (хелперы)
+
+Тест-файл использует те же таблицы, что и дефолты §6. Чтобы не зависеть от порядка инициализации
+платы, массивы объявляются **локально в тесте** (конвертер хранит ссылки на них):
+
+```cpp
+#include "pch.h"
+#include "stock_ratio_temp_func.h"      // StockRatioTempFunc<TSize>
+#include "functional_sensor.h"           // FunctionalSensor, getFunction()
+#include "init.h"                        // initNewSensors()
+#include "engine_test_helper.h"          // EngineTestHelper, TEST_ENGINE
+#include "boards.h"                      // setMockAdcVoltage()
+
+// CLT (ДТОЖ), id 0x12A — bins = X/1023, values = °C.
+static const float cltRatio[17] = {
+	0.041056f, 0.056696f, 0.072336f, 0.103617f, 0.134897f, 0.166178f, 0.228739f,
+	0.291300f, 0.416422f, 0.541544f, 0.666667f, 0.791789f, 0.854350f, 0.916911f,
+	0.948192f, 0.963832f, 0.979472f
+};
+static const float cltDegC[17] = {
+	123.68f, 107.85f, 100.38f, 87.98f, 79.23f, 72.08f, 60.69f, 52.27f, 38.37f,
+	27.35f, 15.21f, 2.80f, -5.88f, -17.13f, -26.70f, -31.17f, -41.52f
+};
+
+// IAT (ДТВ), id 0x106.
+static const float iatRatio[17] = {
+	0.043011f, 0.074291f, 0.105572f, 0.136852f, 0.168133f, 0.199413f, 0.230694f,
+	0.293255f, 0.355816f, 0.480938f, 0.606061f, 0.731183f, 0.793744f, 0.856305f,
+	0.887585f, 0.918866f, 0.950146f
+};
+static const float iatDegC[17] = {
+	121.38f, 101.61f, 86.80f, 77.98f, 69.97f, 62.52f, 57.09f, 47.14f, 38.67f,
+	25.30f, 11.59f, -1.29f, -8.77f, -17.83f, -24.63f, -31.05f, -41.44f
+};
+
+using CltStock = StockRatioTempFunc<17>;
+
+// Проверка «валидное значение ≈ ожидаемое» и «код ошибки». NAN — маркер «ждём ошибку».
+static void expectTemp(CltStock& dut, float ratio, float expectedC) {
+	auto r = dut.convert(ratio);
+	ASSERT_TRUE(r.Valid);
+	ASSERT_NEAR(expectedC, r.Value, EPS2D);
+}
+```
+
+Хелпер для ошибок (проверяет и невалидность, и конкретный код):
+
+```cpp
+static void expectError(CltStock& dut, float ratio, UnexpectedCode code) {
+	auto r = dut.convert(ratio);
+	ASSERT_FALSE(r.Valid);
+	ASSERT_EQ(code, r.Code);
+}
+```
+
+### 13.2 Известные точки (17 CLT + 17 IAT)
+
+`TEST(StockRatio, CltKnownPoints)` / `TEST(StockRatio, IatKnownPoints)`: цикл `i = 0..16`,
+`convert(bins[i]) == values[i]`. Полный список долей и температур уже дан массивами в §13.1
+(они совпадают с таблицами §6.1/§6.2). Итог — каждая калиброванная точка воспроизводится точно
+(на узле интерполяция вырождается в сам узел, расхождение только от float-округления):
+
+```cpp
+TEST(StockRatio, CltKnownPoints) {
+	CltStock dut(cltRatio, cltDegC);
+	for (size_t i = 0; i < 17; i++) {
+		expectTemp(dut, cltRatio[i], cltDegC[i]);
+	}
+}
+TEST(StockRatio, IatKnownPoints) {
+	CltStock dut(iatRatio, iatDegC);
+	for (size_t i = 0; i < 17; i++) {
+		expectTemp(dut, iatRatio[i], iatDegC[i]);
+	}
+}
+```
+
+### 13.3 Интерполяция
+
+Кусочно-линейная интерполяция между соседними узлами (`interpolate2d` → `linterp`). Ожидаемые
+значения посчитаны вручную: `t = low + (ratio − bin_i)/(bin_{i+1} − bin_i) · (high − low)`.
+
+`TEST(StockRatio, Interpolation)`:
+
+| Датчик | вход `ratio` | ожидание °C | как получено |
+|---|---|---|---|
+| CLT | `0.048876` | `115.765` | середина `0.041056..0.056696` → `(123.68+107.85)/2` |
+| CLT | `0.099782` | `89.50` | точка ≈89.5 °C между `100.38`/`87.98` |
+| CLT | `0.617298` | `20.00` | между `27.35` (0.541544) и `15.21` (0.666667) |
+| CLT | `0.959738` | `−30.00` | между `−26.70` (0.948192) и `−31.17` (0.963832) |
+| IAT | `0.718651` | `0.00` | между `11.59` (0.606061) и `−1.29` (0.731183) |
+| IAT | `0.529308` | `20.00` | между `25.30` (0.480938) и `11.59` (0.606061) |
+
+Детали ключевых точек:
+
+- **CLT середина первого сегмента**: `ratio = (0.041056 + 0.056696)/2 = 0.048876`,
+  `t = (123.68 + 107.85)/2 = 115.765`.
+- **CLT ≈ 89.5 °C**: `frac = (100.38 − 89.5)/(100.38 − 87.98) = 0.8774`,
+  `ratio = 0.072336 + 0.8774·(0.103617 − 0.072336) = 0.099782`.
+- **IAT ≈ 0 °C**: `frac = 11.59/(11.59 − (−1.29)) = 0.8998`,
+  `ratio = 0.606061 + 0.8998·(0.731183 − 0.606061) = 0.718651`.
+
+```cpp
+TEST(StockRatio, Interpolation) {
+	CltStock clt(cltRatio, cltDegC);
+	expectTemp(clt, 0.048876f, 115.765f);
+	expectTemp(clt, 0.099782f, 89.50f);
+	expectTemp(clt, 0.617298f, 20.00f);
+	expectTemp(clt, 0.959738f, -30.00f);
+
+	CltStock iat(iatRatio, iatDegC);
+	expectTemp(iat, 0.718651f, 0.00f);
+	expectTemp(iat, 0.529308f, 20.00f);
+}
+```
+
+### 13.4 Клампинг
+
+`priv::getBin` клампит: `value ≤ bins[0] → {0, 0}` (держится первая температура), `value ≥ bins[last]
+→ {last−1, 1}` (держится последняя температура). Проверяем обе стороны для обоих датчиков.
+
+`TEST(StockRatio, Clamping)`:
+
+| Датчик | вход `ratio` | ожидание °C | смысл |
+|---|---|---|---|
+| CLT | `0.02` | `123.68` | ниже первого узла `0.041056`, но выше порога КЗ |
+| CLT | `0.9795` | `−41.52` | выше последнего узла `0.979472`, но ниже порога обрыва `0.98` |
+| IAT | `0.02` | `121.38` | ниже первого узла `0.043011` |
+| IAT | `0.96` | `−41.44` | выше последнего узла `0.950146`, ниже `0.98` |
+
+```cpp
+TEST(StockRatio, Clamping) {
+	CltStock clt(cltRatio, cltDegC);
+	expectTemp(clt, 0.02f,   123.68f);   // ниже первого узла → 123.68
+	expectTemp(clt, 0.9795f, -41.52f);   // выше последнего узла → −41.52
+
+	CltStock iat(iatRatio, iatDegC);
+	expectTemp(iat, 0.02f,  121.38f);
+	expectTemp(iat, 0.96f,  -41.44f);
+}
+```
+
+### 13.5 Ошибки КЗ / обрыв (и корректный порог КЗ)
+
+Конвертер работает в домене **доли** `ratio = X/1023 = V_node/V_подтяжки`. Пороги:
+
+| Событие | Порог (доля) | Код |
+|---|---|---|
+| КЗ на массу | `ratio < SHORT_RATIO` | `UnexpectedCode::Low` |
+| Обрыв | `ratio > 0.98` | `UnexpectedCode::High` |
+
+**Точное значение порога КЗ.** В `ResistanceFunc` порог КЗ — это **абсолютное напряжение**
+`raw < 0.05 В` (напряжение узла `V_node`), а **не** «0.05 доли». Пересчёт в долю:
+
+```
+SHORT_RATIO = 0.05 В / V_подтяжки
+            = 0.05 · K / (D · adcVcc)
+            = 0.05 · (6221/4096) / (2 · 3.3)
+            = 311.05 / 27033.6
+            ≈ 0.011506   (≈ 0.0115)
+```
+
+Эквиваленты порога КЗ:
+
+| Домен | Значение |
+|---|---|
+| доля `ratio` | `≈ 0.011506` |
+| `V_mcu` (пин МК, до ×2.0) | `0.05/2 = 0.025 В` |
+| `raw_12bit` | `0.025/3.3·4095 ≈ 31` |
+
+Порог обрыва `0.98` — это уже **ратиометричная** величина (98 % шкалы), прямой аналог
+`0.98·supply` из `ResistanceFunc`, и в домене доли он корректен (последний узел CLT `0.979472`
+и IAT `0.950146` лежат ниже `0.98`).
+
+`TEST(StockRatio, ShortCircuit)` — «чуть ниже / чуть выше» порога КЗ:
+
+| вход `ratio` | ожидание |
+|---|---|
+| `0.0` | `Low` |
+| `0.011` (чуть ниже `0.0115`) | `Low` |
+| `0.0116` (чуть выше `0.0115`) | `Valid`, `123.68` (кламп к первому узлу) |
+
+`TEST(StockRatio, OpenCircuit)` — «чуть ниже / чуть выше» порога обрыва `0.98`:
+
+| вход `ratio` | ожидание |
+|---|---|
+| `0.9799` (чуть ниже `0.98`) | `Valid`, `−41.52` (кламп к последнему узлу) |
+| `0.9801` (чуть выше `0.98`) | `High` |
+
+```cpp
+TEST(StockRatio, ShortCircuit) {
+	CltStock clt(cltRatio, cltDegC);
+	expectError(clt, 0.0f,    UnexpectedCode::Low);
+	expectError(clt, 0.011f,  UnexpectedCode::Low);   // < 0.011506
+	expectTemp (clt, 0.0116f, 123.68f);               // > 0.011506, кламп к 0.041056
+}
+TEST(StockRatio, OpenCircuit) {
+	CltStock clt(cltRatio, cltDegC);
+	expectTemp (clt, 0.9799f, -41.52f);               // < 0.98, кламп к 0.979472
+	expectError(clt, 0.9801f, UnexpectedCode::High);   // > 0.98
+}
+```
+
+> При реализации заменить в §9.1 литерал `if (ratio < 0.05f)` на `if (ratio < 0.0115f)`
+> (или на `constexpr float SHORT_RATIO`). Иначе `0.041056` (первая точка CLT) ошибочно
+> трактуется как КЗ.
+
+### 13.6 Вольтажи: `V_mcu` → доля → температура
+
+Конвертер **не знает** про gain — он получает уже долю. Цепочка «напряжение МК → доля»
+выполняется **до** конвертера подпиской: `ratio = V_mcu · gain`, `gain = K/adcVcc = 1.5188/3.3`.
+Поэтому тесты делятся на два уровня.
+
+**13.6.1 Масштабирование `K/adcVcc`** — `TEST(StockRatio, AdcScale)`. Проверяем сами константы
+и тождество `ratio = V_mcu · gain` (конвертер тут не участвует):
+
+```cpp
+TEST(StockRatio, AdcScale) {
+	constexpr float K = 6221.0f / 4096.0f;           // = 1.51879883…
+	ASSERT_NEAR(1.518799f, K, EPS4D);
+
+	constexpr float adcVcc = 3.3f;
+	float gain = K / adcVcc;                          // доля на вольт МК
+	ASSERT_NEAR(0.460242f, gain, EPS4D);
+
+	// ratio = V_mcu · gain
+	ASSERT_NEAR(0.099782f, 0.21680f * gain, EPS4D);  // → 89.5 °C
+	ASSERT_NEAR(0.617298f, 1.34121f * gain, EPS4D);  // → 20 °C
+}
+```
+
+**13.6.2 `V_mcu` → температура** — `TEST(StockRatio, VoltageToTemp)`. Здесь вручную считаем
+`ratio = V_mcu · 0.460242` и подаём в конвертер; это то же, что делает подписка в проде.
+Значения сверены с таблицей:
+
+| `V_mcu`, В | `ratio = V_mcu·0.460242` | ожидание |
+|---|---|---|
+| `0.0` | `0.0` | `Low` (КЗ) |
+| `0.2168` | `0.0998` | `89.50 °C` |
+| `1.3412` | `0.6173` | `20.00 °C` |
+| `2.0853` | `0.9597` | `−30.00 °C` |
+| `2.2` | `1.0125` | `High` (обрыв) |
+| `3.3` | `1.5188` | `High` (обрыв, полная шкала) |
+
+```cpp
+TEST(StockRatio, VoltageToTemp) {
+	CltStock clt(cltRatio, cltDegC);
+	const float gain = 6221.0f / 4096.0f / 3.3f;   // 0.460242
+
+	auto via = [&](float vmcu) { return clt.convert(vmcu * gain); };
+
+	auto r = via(0.0f);    ASSERT_FALSE(r.Valid); ASSERT_EQ(UnexpectedCode::Low, r.Code);
+	r = via(0.2168f); ASSERT_TRUE(r.Valid); ASSERT_NEAR(89.50f, r.Value, EPS2D);
+	r = via(1.3412f); ASSERT_TRUE(r.Valid); ASSERT_NEAR(20.00f, r.Value, EPS2D);
+	r = via(2.0853f); ASSERT_TRUE(r.Valid); ASSERT_NEAR(-30.00f, r.Value, EPS2D);
+	r = via(2.2f);    ASSERT_FALSE(r.Valid); ASSERT_EQ(UnexpectedCode::High, r.Code);
+	r = via(3.3f);    ASSERT_FALSE(r.Valid); ASSERT_EQ(UnexpectedCode::High, r.Code);
+}
+```
+
+### 13.7 Сопротивления (round-trip)
+
+Связь `ratio = R/(R+R_pullup)` ⟺ `R = R_pullup · ratio/(1−ratio)`. Тест берёт температуру из
+таблицы, вычисляет сопротивление при фиксированном `R_pullup`, затем обратно `ratio =
+R/(R+R_pullup)` и проверяет `convert(ratio) ≈ та же температура`. **Тест не зависит от
+`R_pullup`**: `R/(R+R_pullup)` возвращает ровно исходную долю при любом номинале (это чистый
+round-trip, демонстрирующий согласованность формулы сопротивления и таблицы).
+
+Пары «температура ↔ сопротивление» для `R_pullup = 1500 Ом` (номинал клона):
+
+| T, °C | CLT доля | CLT R, Ом | IAT доля | IAT R, Ом |
+|---|---|---|---|---|
+| `90` | `0.098521` | `164` | `0.098814` | `164` |
+| `20` | `0.617298` | `2419` | `0.529308` | `1687` |
+| `0` | `0.811970` | `6477` | `0.718651` | `3831` |
+| `−20` | `0.926292` | `18852` | `0.866287` | `9718` |
+| `−40` | `0.977175` | `64220` | `0.945811` | `26181` |
+
+```cpp
+// R = R_pullup · ratio/(1 − ratio);  ratio = R/(R + R_pullup)
+static float ratioToR(float ratio, float pullup) { return pullup * ratio / (1.0f - ratio); }
+static float rToRatio(float r, float pullup)   { return r / (r + pullup); }
+
+TEST(StockRatio, ResistanceRoundTrip) {
+	const float Rp = 1500.0f;
+	CltStock clt(cltRatio, cltDegC);
+	CltStock iat(iatRatio, iatDegC);
+
+	// (T, ratio) для CLT и IAT
+	const float cltT[5] = {90, 20, 0, -20, -40};
+	const float cltR[5] = {0.098521f, 0.617298f, 0.811970f, 0.926292f, 0.977175f};
+	const float iatT[5] = {90, 20, 0, -20, -40};
+	const float iatR[5] = {0.098814f, 0.529308f, 0.718651f, 0.866287f, 0.945811f};
+
+	for (int i = 0; i < 5; i++) {
+		float r = ratioToR(cltR[i], Rp);
+		expectTemp(clt, rToRatio(r, Rp), cltT[i]);
+
+		r = ratioToR(iatR[i], Rp);
+		expectTemp(iat, rToRatio(r, Rp), iatT[i]);
+	}
+
+	// Независимость от R_pullup: тот же ratio при другом номинале даёт ту же температуру.
+	const float Rp2 = 2200.0f;
+	float r2 = ratioToR(0.098521f, Rp2);
+	expectTemp(clt, rToRatio(r2, Rp2), 90.0f);
+}
+```
+
+### 13.8 Границы результата (защита от «испорченной» таблицы)
+
+После лукапа конвертер проверяет `celsius < −50 → Low`, `celsius > 250 → High` (как
+`ThermistorFunc`). Для теста берём **искусственную** 2-точечную таблицу, где результат выходит
+за границы; штатные таблицы (диапазон `[123.68, −41.52]`) эти границы не трогают.
+
+`TEST(StockRatio, ResultBounds)`:
+
+| значения `values[]` | вход `ratio` | результат лукапа | ожидание |
+|---|---|---|---|
+| `{260, 260}` | `0.15` | `260` | `High` (>250) |
+| `{−60, −60}` | `0.15` | `−60` | `Low` (<−50) |
+| `{250, 250}` | `0.15` | `250` | `Valid`, `250` (граница включительно) |
+| `{−50, −50}` | `0.15` | `−50` | `Valid`, `−50` (граница включительно) |
+
+```cpp
+TEST(StockRatio, ResultBounds) {
+	float bins[2] = {0.1f, 0.2f};
+
+	float hi[2] = {260.0f, 260.0f};
+	StockRatioTempFunc<2> fHi(bins, hi);
+	auto r = fHi.convert(0.15f);
+	ASSERT_FALSE(r.Valid); ASSERT_EQ(UnexpectedCode::High, r.Code);
+
+	float lo[2] = {-60.0f, -60.0f};
+	StockRatioTempFunc<2> fLo(bins, lo);
+	r = fLo.convert(0.15f);
+	ASSERT_FALSE(r.Valid); ASSERT_EQ(UnexpectedCode::Low, r.Code);
+
+	float okHi[2] = {250.0f, 250.0f};
+	StockRatioTempFunc<2> fOkHi(bins, okHi);
+	r = fOkHi.convert(0.15f);
+	ASSERT_TRUE(r.Valid); ASSERT_NEAR(250.0f, r.Value, EPS2D);
+
+	float okLo[2] = {-50.0f, -50.0f};
+	StockRatioTempFunc<2> fOkLo(bins, okLo);
+	r = fOkLo.convert(0.15f);
+	ASSERT_TRUE(r.Valid); ASSERT_NEAR(-50.0f, r.Value, EPS2D);
+}
+```
+
+### 13.9 Интеграция: флаг `useStockCltSensor` (уровень датчика)
+
+По образцу `Thermistor.Option1` из `therm_func.cpp`: `EngineTestHelper` + `initNewSensors()` +
+`Sensor::get(SensorType::Clt)`. Ключевая проверка — **какой конвертер выбран** и **что он получает**.
+
+Общий каркас:
+
+```cpp
+// вспомогательный канал (любой валидный)
+constexpr adc_channel_e CH = EFI_ADC_12;
+```
+
+**Флаг выключен (`useStockCltSensor = 0`) — прежний thermistor-путь.**
+`TEST(StockRatio, CltFlagDisabledUsesThermistor)`:
+
+```cpp
+TEST(StockRatio, CltFlagDisabledUsesThermistor) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE, [](engine_configuration_s* cfg) {
+		cfg->clt.adcChannel = CH;          // произвольный валидный канал
+		cfg->useStockCltSensor = 0;        // сток-таблица выключена
+	});
+	// обычная термисторная калибровка (как в Thermistor.Option1)
+	setAtSensor(&engineConfiguration->clt, -13.9f, 73300, 23.7f, 10630, 60, 2280);
+	initNewSensors();
+
+	FunctionalSensor* s = (FunctionalSensor*)Sensor::getSensorOfType(SensorType::Clt);
+	ASSERT_TRUE(s != nullptr);
+
+	// прежний путь — это thermistor_t (FuncChain<ResistanceFunc, ThermistorFunc>)
+	thermistor_t* chain = (thermistor_t*)s->getFunction();
+	ASSERT_NE(nullptr, chain->getPtr<ThermistorFunc>());
+
+	// stock-конвертер НЕ создаётся: getFunction() возвращает thermistor_t, а не StockRatioTempFunc
+	// (при желании можно добавить static_assert/динамическую проверку типа)
+}
+```
+
+**Флаг включён (`useStockCltSensor = 1`) — `StockRatioTempFunc`.**
+`TEST(StockRatio, CltFlagEnabledUsesStockTable)`:
+
+```cpp
+TEST(StockRatio, CltFlagEnabledUsesStockTable) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE, [](engine_configuration_s* cfg) {
+		cfg->clt.adcChannel = CH;
+		cfg->useStockCltSensor = 1;        // сток-таблица включена
+	});
+	// загружаем дефолтные таблицы (как делает m74_9_boardDefaultConfiguration)
+	copyArray(engineConfiguration->cltStockRatioBins,  cltRatio);
+	copyArray(engineConfiguration->cltStockTempValues, cltDegC);
+	initNewSensors();
+
+	FunctionalSensor* s = (FunctionalSensor*)Sensor::getSensorOfType(SensorType::Clt);
+	ASSERT_TRUE(s != nullptr);
+
+	// выбран StockRatioTempFunc<17>
+	auto* stock = static_cast<StockRatioTempFunc<17>*>(s->getFunction());
+	ASSERT_NE(nullptr, stock);
+
+	// V_mcu = 1.3412 В → ratio = 0.6173 → ≈20 °C (gain подписки = 1.5188/3.3)
+	setMockAdcVoltage(CH, 1.3412f);
+	AdcSubscription::UpdateSubscribers(getTimeNowNt());
+
+	auto r = Sensor::get(SensorType::Clt);
+	ASSERT_TRUE(r.Valid);
+	ASSERT_NEAR(20.00f, r.Value, EPS2D);
+
+	// raw — это уже доля ratio = V_mcu · gain, а не вольты узла
+	ASSERT_NEAR(0.617298f, Sensor::getRaw(SensorType::Clt), EPS4D);
+}
+```
+
+Замечания по интеграционному тесту:
+
+- **Канал**: `cfg->clt.adcChannel = CH` задаётся в board-callback (как `auxTempSensor1.adcChannel`
+  в `Option1`), иначе канал невалиден и `initThermistors()` пропустит CLT.
+- **`consumeObdSensors`**: в `TEST_ENGINE` он `false`, поэтому ветка `!consumeObdSensors` в
+  `initThermistors()` срабатывает и CLT/IAT конфигурируются локально (не через CAN-OBD).
+- **Фильтр**: подписка ставит low-pass 2 Гц, но на первом `UpdateSubscribers` вызывается
+  `cookSteadyState`, поэтому одного вызова достаточно (без ожидания установления).
+- **`Sensor::getRaw(Clt)`** для сток-режима возвращает **долю** (сырой вход конвертера), для
+  thermistor-режима — вольты узла `V_node`. Это удобный маркер выбранного пути.
+- То же самое симметрично для IAT: `useStockIatSensor` + `SensorType::Iat` + канал `cfg->iat.adcChannel`.
+
+### 13.10 Сводка тест-кейсов
+
+| Кейс | Что проверяет |
+|---|---|
+| `StockRatio.CltKnownPoints` / `IatKnownPoints` | 17+17 калиброванных точек точно |
+| `StockRatio.Interpolation` | линейная интерполяция в 6 средних точках |
+| `StockRatio.Clamping` | кламп к первой/последней температуре за границами оси |
+| `StockRatio.ShortCircuit` | КЗ: `ratio < 0.0115 → Low`, «чуть выше» — `Valid` |
+| `StockRatio.OpenCircuit` | обрыв: `ratio > 0.98 → High`, «чуть ниже» — `Valid` |
+| `StockRatio.AdcScale` | константы `K = 1.5188`, `gain = 0.460242` |
+| `StockRatio.VoltageToTemp` | цепочка `V_mcu → ratio → °C` (6 точек, вкл. КЗ/обрыв) |
+| `StockRatio.ResistanceRoundTrip` | `T ↔ R` round-trip при `R_pullup=1500`, независимость от номинала |
+| `StockRatio.ResultBounds` | границы `−50`/`250 °C` на «испорченной» таблице |
+| `StockRatio.CltFlagDisabledUsesThermistor` | `useStockCltSensor=0` → thermistor-путь |
+| `StockRatio.CltFlagEnabledUsesStockTable` | `useStockCltSensor=1` → `StockRatioTempFunc` + gain подписки |
