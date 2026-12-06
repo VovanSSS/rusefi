@@ -2052,6 +2052,15 @@ spurious temperature spike. Reverted to the fixed 5.0 V supply. The static
 bias error at a non-12.5 V battery is back; the durable fix is option (3),
 move the pull-ups to VDDA (regulated, ratiometric).
 
+STOCK ground truth (2026-12-06, see docs/m749_clt_iat_stock_analysis.md): the stock ECU
+stores CLT/IAT as 17-point VOLTAGE->temperature lookup curves (CLT id 0x12A, IAT id 0x106),
+NOT resistance->temperature, with NO stored R_pullup/V_supply. ADC = 10-bit @ 3.3V (ADC3,
+CLT=PC3/ch13, IAT=PC4/ch14, 480-cycle sample), and a firmware divider scalar 0x910 = 6221
+(=1.5188, i.e. ~0.66:1 board divider - NOT the clone's 2:1 + x2.0). Equivalent NTC:
+R/R_pullup = X/(1023-X), beta ~3966K (CLT) / ~3378K (IAT), R25 ~1.20x / 0.86x R_pullup;
+table clamps at -41.5C (~3.23V). Open/short thresholds live in FUN_080aa0b4 (lower 0x20004730,
+upper 0x20004758, status 0x2000471C), open = ADC at full scale.
+
 ## m74_9 / CAN dump tool for the stock ECU (can_dump.sh, 2026-08-29)
 
 `java_console/bin/can_dump.sh` -> `:mcp_can:fatJar` -> `com.rusefi.candump.CanDump`:
