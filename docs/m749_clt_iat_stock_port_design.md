@@ -9,6 +9,14 @@ Source analysis: `docs/m749_clt_iat_stock_analysis.md` (read it; this document a
 
 ---
 
+> **CORRECTION (2026-12-06).** The ECU is the **same** hardware — the Itelma M74.9 runs both
+the stock firmware and rusEFI; there is no "stock vs clone" board difference. The stock table
+is **ratiometric**: it stores the divider fraction `X/1023 = V_node/V_supply = R/(R+R_pullup)`,
+so the supply voltage cancels and the reading is battery-independent (this is *why* the stock
+has no −30 °C bug). The converter input must therefore be the **ratio** (raw ADC / full scale),
+NOT an absolute "node volts" in volts. The earlier text below used "voltage / node volts";
+read every "voltage" as "ratio (X/1023)".
+
 ## 1. Chosen architecture
 
 ### Recommendation: option (a) — a new voltage→temperature `SensorConverter` (17-point piecewise-linear)
@@ -24,10 +32,9 @@ Why (a) over (b) ("resistance→temperature table replacing Steinhart–Hart whi
 
 - **Faithfulness / no duplication.** The stock stores *voltage*, not resistance. Reusing
   `ResistanceFunc` would force us to (re)construct `R_ntc = pullup / (supply/V − 1)`, which
-  is exactly the part of the chain that causes the clone-board bug: the clone's pull-up rail
-  is battery-tracking VTRK (VBATT/2.5), not the regulated rail the stock table is calibrated
-  against. A voltage table is the one representation that is *self-contained* and needs no
-  `R_pullup`/`V_supply`.
+  is exactly the part of the chain that causes the rusEFI bug: it assumes a fixed 5.0 V supply,
+  so it is NOT ratiometric (and drifts with the battery). A ratio table is the one
+  representation that is *self-contained* and needs no `R_pullup`/`V_supply`.
 - **Reuse what already exists.** rusEFI already has a generic clamped piecewise-linear
   converter, `TableFunc` (`firmware/controllers/sensors/converters/table_func.h`), built on
   `interpolate2d` (`firmware/libfirmware/util/include/rusefi/interpolation.h`). Its
@@ -63,17 +70,17 @@ Consequences:
   The converter only ever sees volts. The stock's `X = count × 3.3/1023` is exactly a
   normalization to volts; we store the X axis in **volts** directly.
 - **The divider is handled upstream, not inside the converter.** The stock's firmware scalar
-  `0x910 = 1.5188` is the *inverse* of the stock board's ~0.66:1 divider; rusEFI expresses the
-  same idea as `getAnalogInputDividerCoefficient(channel)`. For the voltage table to be
-  correct, that coefficient must map ADC-pin volts → true NTC-node volts (§4.3). This is a
-  **board property**, already applied uniformly to every ADC sensor, so the converter stays
-  divider-agnostic.
+  `0x910 = 1.5188` (≈ 5.0/3.3) is a *count-scale* into the table index — it is NOT evidence of a
+  different divider; both firmwares run on the same board. For the ratio table to be correct,
+  the converter must receive `raw / full_scale` (the same ratio the stock's `X/1023` is), so it
+  stays divider-agnostic.
 
 ### Supply-voltage domain
 
-The stock table is **voltage-referenced** and is valid only on a board with a **regulated**
-pull-up rail (the stock M74.9). It therefore does **not** consume a supply voltage for
-conversion — there is no `supply/voltage` term to get wrong, which is the whole point.
+The stock table is **ratio-referenced** (`X/1023 = R/(R+R_pullup)`), so it does **not** consume
+a supply voltage for conversion — there is no `supply/voltage` term to get wrong, which is the
+whole point. (Any residual "which rail" question is the same for stock and rusEFI since the
+board is identical.)
 
 The only place a "supply" notion remains is the **open-circuit threshold**. We reuse the
 existing `custom_board_getThermistorSupplyVoltage` hook (default `5.0 V`) for that threshold
@@ -419,14 +426,13 @@ driven by field ordering/`group` annotations in the config, mirroring the ETB cu
 
 ## 6. Risks / notes
 
-- **Supply/divider mismatch is the whole caveat.** The stock table is referenced to a
-  *regulated* rail and the stock *0.66:1* divider. The clone m74_9 has a *2:1* divider and a
-  battery-tracking VTRK rail (VBATT/2.5). On the clone, node volts for a given temperature
-  scale with battery voltage, so a voltage table reads battery-dependent temperatures (the
-  same family of error as the existing `ResistanceFunc` 5 V assumption, via a different
-  mechanism). This mode is therefore **only accurate on the stock hardware** (or after moving
-  the pull-ups to a regulated rail — CLAUDE.md option (3)). It is gated default-OFF for this
-  reason.
+- **The hardware is the SAME ECU** (the Itelma M74.9 runs both the stock firmware and rusEFI;
+  there is no "stock vs clone" board difference). The stock table is **ratiometric**: it stores
+  the divider fraction `X/1023 = V_node/V_supply = R/(R+R_pullup)`, so the supply voltage cancels
+  and the reading is battery-independent — this is exactly why the stock does NOT have the −30 °C
+  bug. The converter must therefore consume the **ratio** (raw ADC / full scale), NOT an absolute
+  "node volts"; consuming absolute voltage would reintroduce the same battery dependence as the
+  current `ResistanceFunc` 5.0 V assumption. (See docs/m749_clt_iat_stock_analysis.md §7.)
 - **Do not feed live VBATT into the open threshold.** CLAUDE.md (2026-09-18) records that a
   live battery-tracking supply made CLT/IAT jump with battery transients (raw is 2 Hz
   low-passed while VBATT is 20 Hz). Reuse the *fixed* `custom_board_getThermistorSupplyVoltage`
