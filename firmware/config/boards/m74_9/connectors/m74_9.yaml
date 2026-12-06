@@ -314,8 +314,10 @@ pins:
     type: can
 
   - pin: BF2
-    function: Ignition
-    type: ign
+    id: [L9779_PIN_KEY, EFI_ADC_7]
+    class: [switch_inputs, analog_inputs]
+    function: Ignition key
+    type: din
 
   - pin: BF3
     id: [F10, EFI_ADC_36]
@@ -346,6 +348,8 @@ pins:
     type: ign
 
   - pin: BH1
+    id: [A6, EFI_ADC_6]
+    class: [switch_inputs, analog_inputs]
     function: +12v after main relay
     type: 12v
 
