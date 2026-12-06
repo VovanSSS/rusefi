@@ -1076,3 +1076,241 @@ TEST(StockRatio, CltFlagEnabledUsesStockTable) {
 | `StockRatio.ResultBounds` | границы `−50`/`250 °C` на «испорченной» таблице |
 | `StockRatio.CltFlagDisabledUsesThermistor` | `useStockCltSensor=0` → thermistor-путь |
 | `StockRatio.CltFlagEnabledUsesStockTable` | `useStockCltSensor=1` → `StockRatioTempFunc` + gain подписки |
+
+---
+
+## 14. Fallback-температура при ошибке датчика («Fallback temp»)
+
+> Цель: когда CLT (ДТОЖ) в ошибке, **не терять** топливные коррекции и, главное, **не пропускать
+> прайминг-пульс**. Поле «Fallback temp» задаёт температуру ОЖ, которую ЭБУ подставляет **только
+> в числовой лукап** (ось температуры таблиц). Валидность датчика и диагностика при этом
+> **не маскируются** — ошибка по-прежнему видна (см. §14.5).
+
+### 14.1 Сводка потребителей CLT/IAT и их текущее поведение при ошибке
+
+> Опорные значения сверены по коду на момент написания плана. «Лукап» = число идёт в ось
+> таблицы (`interpolate2d/3d`); «гейт» = число используется в условии включения/выключения.
+
+| Потребитель (файл : функция) | Тип | Текущее поведение при ошибке | Рекомендация |
+|---|---|---|---|
+| `engine_cycle/prime_injection.cpp` : `getPrimeDuration()` (L14-35) | лукап | CLT невалиден → `return 0` (**пульс пропадает**) | **заменить на fallback** |
+| `algo/fuel_math.cpp` : `getCrankingFuel3()` (L42-88) — базовая таблица | лукап | `Sensor::getOrZero(Clt)` → **0 °C** (L51) | **заменить на fallback** |
+| `algo/fuel_math.cpp` : `getCrankingFuel3()` — множитель ОЖ (L62) | лукап | `Sensor::get(Clt).value_or(20)` → **20 °C** | **заменить на fallback** |
+| `algo/fuel_math.cpp` : `getCltFuelCorrection()` (WUE, L412-419) | лукап | `if (!clt) return 1` → **1** (нейтрально) | **заменить на fallback** |
+| `algo/fuel_math.cpp` : `getPostCrankingFuelCorrection()` (ASE, L430-453) | лукап | `Sensor::getOrZero(Clt)` → **0 °C** (L444) | **заменить на fallback** |
+| `algo/wall_fuel.cpp` : `computeTau()` / `computeBeta()` (L77-87 / L112-122) | лукап | `value_or(90)` → **90 °C** | **заменить на fallback** |
+| `algo/flex_transient.h` : `getFlexTransientMult()` (L21-33) | лукап | CLT `value_or(90)` → **90 °C** | **заменить на fallback** |
+| `algo/fuel_math.cpp` : `getIatFuelCorrection()` (L421-428) | лукап | `if (!iat) return 1` → **1** | **оставить** (IAT, не CLT) |
+| `algo/airmass/alphan_airmass.cpp` : `getAirmass()` (L12-21) | лукап | IAT `value_or(standardIat)` → `STD_IAT` | **оставить** (IAT) |
+| `algo/ignition/ignition_state.cpp` : `getCltTimingCorrection()` (L181-191) | коррекция | `if (!clt) return 0` → **0** (без коррекции) | **оставить** (зажигание, не топливо) |
+| `algo/ignition/ignition_state.cpp` : `getAdvanceCorrections()` (L198-208) | коррекция | IAT невалиден → **0** | **оставить** (IAT/зажигание) |
+| `actuators/idle_thread.cpp` : `getIdlePosition()` (L444-445) | лукап | `Sensor::getOrZero(Clt)` → **0 °C** («безопасный высокий ХХ») | **оставить** (ХХ, не смесь) |
+| `math/speed_density.cpp` : `getTCharge()` (L66-104) | лукап | оба невалидны → **0 °C**; иначе CLT или IAT | **оставить** (смесь CLT+IAT, см. §14.4) |
+| `algo/fuel/dfco.cpp` : `commonGuards()` (L9-37) | **гейт** | `if (!clt || clt.Value <= coastingFuelCutClt) return false` → **DFCO выкл** | **не трогать** (гейт по валидности) |
+| `math/closed_loop_fuel.cpp` : `getCorrectionState()` (L89-99) | **гейт** | `if (!clt.Valid || clt.Value < cfg.minClt) → stftDisabledClt` | **не трогать** (гейт по валидности) |
+| `trigger/trigger_central.cpp` : `handleKickStart()` (L586-616) | — | CLT/IAT **не использует** (только RPM + dwell) | **не трогать** (не потребитель) |
+
+Итог по «возможно/проверить» из постановки: `kick_start` **не является** потребителем CLT/IAT —
+он гейтится по RPM (`KICK_START_MODE_MAX_RPM`) и dwell, температуру не читает.
+
+### 14.2 Проект конфиг-поля
+
+- **Имя (структура):** `cltFallbackTemperature`. Выбираем общее имя `clt…`, а не `prime…`, потому
+  что по рекомендации §14.4 поле переиспользуется всеми CLT-потребителями топливного тракта, а не
+  только праймингом. В TS оно показывается с человекочитаемой подписью **«Fallback temp»** (см. ниже).
+- **Тип:** `int16_t`, **целые °C**, **без `autoscale`**.
+  - Температурные скалярные поля в rusEFI — целочисленные (°C) с метрико/имперским выражением
+    `unitsLabels`; float-скаляров-температур в конфиге нет.
+  - `int16_t` (а не `int8_t`) — чтобы покрыть диапазон до `CLT_UPPER_LIMIT` (дефолт **250** °C) и
+    отрицательную зону холодного пуска; `int8_t` обрезается на 127 °C.
+  - `autoscale` (он генерирует `scaled_channel<T,N,D>`) нужен только для дробного разрешения
+    (как `primingDelay` — `0.01` с). Для целых градусов разрешение и так `1.0`, поэтому `autoscale`
+    не нужен.
+- **Единицы/мин/макс/digits:** по образцу `vvtControlMinClt` (`int16_t`, CLT-порог).
+- **Дефолт:** `0` (°C). Задаётся в `default_fuel.cpp` → `setDefaultPriming()` (рядом с кривой
+  прайминга); фактически 0 получается и нулевой инициализацией структуры, но явная установка
+  самодокументирует намерение.
+
+Строка в `firmware/integration/rusefi_config.txt` — **сразу после `primingDelay`** (строка ~1467):
+
+```
+	int16_t cltFallbackTemperature;Fallback coolant temperature used for fuel calculations when the CLT sensor is in error (keeps the priming pulse and cold-start fuel corrections active).;{bitStringValue(unitsLabels, useMetricOnInterface)}, {useMetricOnInterface ? 1 : 1.8}, {useMetricOnInterface ? 0 : 17.77777}, {useMetricOnInterface ? -40 : -40}, {useMetricOnInterface ? @@CLT_UPPER_LIMIT@@ : @@CLT_UPPER_LIMIT@@ * 1.8 + 32}, 0
+```
+
+Подпись в TS (`firmware/tunerstudio/tunerstudio.template.ini`) — **сразу после** строки
+`field = "Priming delay", primingDelay` (строка ~5033):
+
+```
+			field = "Fallback temp",	cltFallbackTemperature
+```
+
+> Имя структуры (`cltFallbackTemperature`) и подпись в TS («Fallback temp») — разные вещи:
+> подпись задаётся литералом в `.ini`, имя — идентификатором в `.txt`. Поэтому можно держать
+> «правильное» имя в коде и человекочитаемую подпись в диалоге.
+
+### 14.3 Подключение в прайминг (до/после)
+
+Минимальная правка `firmware/controllers/engine_cycle/prime_injection.cpp` — убрать ранний
+`return 0` и брать значение с fallback. `SensorResult::value_or()` подставляет число **только для
+лукапа**, не меняя валидность датчика.
+
+**До:**
+
+```cpp
+floatms_t PrimeController::getPrimeDuration() const {
+	auto clt = Sensor::get(SensorType::Clt);
+
+	// If the coolant sensor is dead, skip the prime. The engine will still start fine, but may take a little longer.
+	if (!clt) {
+		return 0;
+	}
+
+	float primeMassMg;
+	if (engineConfiguration->flexCranking && Sensor::hasSensor(SensorType::FuelEthanolPercent)) {
+		auto flex = Sensor::get(SensorType::FuelEthanolPercent).value_or(50);
+		primeMassMg = interpolate3d(
+			engineConfiguration->primeFlexTable,
+			engineConfiguration->primeFlexBins, flex,
+			engineConfiguration->primeBins, clt.Value
+		);
+	} else {
+		primeMassMg = interpolate2d(clt.Value, engineConfiguration->primeBins, engineConfiguration->primeValues);
+	}
+	...
+}
+```
+
+**После:**
+
+```cpp
+floatms_t PrimeController::getPrimeDuration() const {
+	// If the coolant sensor is dead, still fire the prime using the configured fallback
+	// temperature. The sensor fault itself is still reported by the sensor checker.
+	float clt = Sensor::get(SensorType::Clt).value_or(engineConfiguration->cltFallbackTemperature);
+
+	float primeMassMg;
+	if (engineConfiguration->flexCranking && Sensor::hasSensor(SensorType::FuelEthanolPercent)) {
+		auto flex = Sensor::get(SensorType::FuelEthanolPercent).value_or(50);
+		primeMassMg = interpolate3d(
+			engineConfiguration->primeFlexTable,
+			engineConfiguration->primeFlexBins, flex,
+			engineConfiguration->primeBins, clt
+		);
+	} else {
+		primeMassMg = interpolate2d(clt, engineConfiguration->primeBins, engineConfiguration->primeValues);
+	}
+	...
+}
+```
+
+> Семантика осталась та же, что у соседнего flex-датчика: `value_or(50)` для этанола уже делает
+> ровно то же — «если датчик невалиден, подставь число». Прайминг просто перенимает этот паттерн
+> вместо `return 0`.
+
+### 14.4 Область применения: только прайминг или шире
+
+**Рекомендация: одно поле, и применить его ко всем CLT-потребителям топливного тракта** (прайминг,
+базовая таблица кранинга, множитель ОЖ кранинга, ASE, WUE, wall_fuel, flex-transient).
+
+Плюсы унификации:
+
+- Один «рубильник» для всей смеси: тюнер задаёт одну «аварийную» температуру и предсказуемо
+  получает её везде, где считается топливо по CLT. Сейчас разброс `0/20/90/1` — это магические
+  константы, которые трудно объяснить и невозможно настроить.
+- Устраняет главную боль — пропадающий прайминг и «скачущие» в 0/20/90 °C коррекции при обрыве
+  ДТОЖ на холодном/горячем пуске.
+
+Минусы/риски унификации (учитываем, но они перекрываются):
+
+- Меняет поведение при ошибке для WUE (`1 → fallback`) и ASE (`0 → fallback`): это **желаемое**
+  изменение — коррекции перестают «отваливаться» в нейтраль/ноль.
+- Один дефолт `0 °C` для всех — это **холодная** (богатая) точка; но это ровно то, что уже делает
+  `getOrZero(Clt)` в базе кранинга и ASE, т.е. поведение по умолчанию консервативно-безопасное
+  (не обеднение). Тюнер может поднять значение при необходимости.
+
+Что **не** трогаем:
+
+- **IAT-потребители** (`getIatFuelCorrection` → `1`, `alphan_airmass` → `standardIat`, ignition IAT →
+  `0`): поле «Fallback temp» семантически — температура **ОЖ**, а не воздуха; дефолт `0 °C` — плохой
+  fallback для воздуха. IAT оставляет своё текущее поведение.
+- **Коррекция зажигания по CLT** (`getCltTimingCorrection` → `0`): это зажигание, а не смесь;
+  нейтральный `0` при ошибке — разумный дефолт.
+- **Холостой ход** (`getIdlePosition` → `0 °C`): это целевой ХХ, а не состав смеси; текущий
+  «безопасный высокий ХХ» оставляем.
+- **`getTCharge`** (зарядная температура, смесь CLT+IAT): менять не обязательно — её текущий
+  fallback уже безопасен (0 °C / одно из другого). Можно как опцию в будущем, но не в этом плане.
+
+### 14.5 Как не сломать диагностику
+
+Ключевое различие — **подменяем число, а не валидность**:
+
+- Ошибка датчика рождается в цепочке сенсора/конвертера и фиксируется `SensorChecker::check()`.
+  Для CLT это `OBD_Clt_Low = 117` (P0117), `OBD_Clt_High = 118` (P0118), `OBD_Clt_Timeout = 115`
+  (P0115); для IAT — `OBD_Iat_Low = 112` (P0112), `OBD_Iat_High = 113` (P0113). См.
+  `firmware/controllers/sensors/sensor_checker.cpp` (L60-76) и `firmware/controllers/algo/obd_error_codes.h`
+  (L138-150).
+- `Sensor::get(Clt).value_or(fallback)` возвращает число, но **не** делает `SensorResult` валидным:
+  флаг ошибки и код (`UnexpectedCode::Low/High/Timeout`) остаются. Консоль/LiveData и
+  `SensorChecker` продолжают видеть датчик в ошибке.
+- Поэтому «гейты» по валидности (`dfco.cpp` `!clt`, `closed_loop_fuel.cpp` `!clt.Valid`) **не
+  заменяем** на fallback — они и должны продолжать выключать DFCO/STFT, когда датчик мёртв.
+  Fallback подставляется **только** в числовой лукап топливных таблиц.
+
+Практическое правило: если код сейчас делает `if (!clt) return …` / `if (!clt.Valid)` — это **гейт**,
+его оставляем; если `getOrZero(...)` / `value_or(N)` / `clt.Value` идёт в `interpolate*` — это **лукап**,
+и его можно заменить на `value_or(cltFallbackTemperature)`.
+
+### 14.6 Тест-логика
+
+Тесты уровня `getPrimeDuration()` (мок-датчик + `MockInjectorModel2`), по образцу существующего
+`TEST(priming, duration)` в `unit_tests/tests/ignition_injection/test_startOfCrankingPrimingPulse.cpp`.
+
+1. **Датчик в ошибке → пульс считается по fallback.** Сбрасываем мок CLT
+   (`Sensor::resetMockValue(SensorType::Clt)` или `Sensor::setInvalidMockValue(SensorType::Clt)`),
+   задаём `engineConfiguration->cltFallbackTemperature = 50` и раскладываем
+   `primeBins[i] = i * 10` / `primeValues[5] = 75` (как в текущем тесте). Тогда fallback 50 °C попадает
+   в bin 5 = 75 мг → `getInjectionDuration(0.075f)`.
+2. **При валидном датчике fallback не используется.** Ставим `Sensor::setMockValue(SensorType::Clt, 20)`
+   (или любое Y ≠ fallback) и проверяем, что результат соответствует **фактическому** значению Y, а не
+   fallback.
+
+```cpp
+TEST(priming, fallbackTempUsedWhenCltInvalid) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+
+	MockInjectorModel2 injectorModel;
+	engine->module<InjectorModelPrimary>().set(&injectorModel);
+
+	for (size_t i = 0; i < efi::size(engineConfiguration->primeBins); i++) {
+		engineConfiguration->primeBins[i] = i * 10;
+	}
+	engineConfiguration->primeValues[5] = 75;         // 50 °C -> 75 mg
+	engineConfiguration->cltFallbackTemperature = 50;  // fallback = 50 °C
+
+	// CLT в ошибке: пульс считается по fallback (50 °C -> 0.075 г), а не пропадает.
+	Sensor::setInvalidMockValue(SensorType::Clt);
+	EXPECT_CALL(injectorModel, getInjectionDuration(0.075f)).WillOnce(Return(20.0f));
+	EXPECT_EQ(20, engine->module<PrimeController>()->getPrimeDuration());
+
+	// Валидный CLT: fallback НЕ используется.
+	Sensor::setMockValue(SensorType::Clt, 20);         // 20 °C -> bin 2 -> primeValues[2]
+	engineConfiguration->primeValues[2] = 42;          // 42 мг
+	EXPECT_CALL(injectorModel, getInjectionDuration(0.042f)).WillOnce(Return(13.0f));
+	EXPECT_EQ(13, engine->module<PrimeController>()->getPrimeDuration());
+}
+```
+
+> Существующая ассерция `EXPECT_EQ(0, getPrimeDuration())` после `resetMockValue(Clt)` (в
+> `TEST(priming, duration)`, L70-72) после этой правки должна быть **обновлена**: вместо `0`
+> ожидается длительность, посчитанная по `cltFallbackTemperature`. То же касается любого теста,
+> который полагался на «нет CLT → нет прайминга».
+
+При желании тест-логику можно расширить симметрично на `getCrankingFuel3()` и `computeTau()`:
+
+- `getCrankingFuel3`: CLT в ошибке + `cltFallbackTemperature = X` → базовое топливо и множитель
+  считаются по X (а не 0 / 20 °C).
+- `computeTau()/computeBeta()`: CLT в ошибке + fallback = X → лукап по X (а не по 90 °C).
+
+Диагностический регресс проверяется отдельно: `Sensor::setInvalidMockValue(SensorType::Clt)` +
+`Sensor::get(SensorType::Clt).Valid == false` (валидность не подменена), и код ошибки
+`UnexpectedCode::Low/High` остаётся тем же — fallback на это не влияет.
