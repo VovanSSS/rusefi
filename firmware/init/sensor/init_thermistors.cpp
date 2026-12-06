@@ -4,14 +4,16 @@
 #include "functional_sensor.h"
 #include "linear_func.h"
 #include "thermistor_func.h"
+#include "stock_ratio_temp_func.h"
 #include "board_overrides.h"
 
 std::optional<setup_custom_get_adc_float_type> custom_board_getThermistorSupplyVoltage;
 
-// Each one could be either linear or thermistor
+// Each one could be linear, thermistor, or (for CLT/IAT only) a stock ratio->temp table
 struct FuncPair {
 	LinearFunc linear;
 	thermistor_t thermistor;
+	std::optional<StockRatioTempFunc<CLT_STOCK_TABLE_SIZE>> stockTable;
 };
 
 static CCM_OPTIONAL FunctionalSensor clt(SensorType::Clt, MS2NT(10));
@@ -40,7 +42,16 @@ static void validateThermistorConfig(const char* msg, thermistor_conf_s& cfg) {
 }
 
 static SensorConverter&
-configureTempSensorFunction(const char* msg, thermistor_conf_s& cfg, FuncPair& p, bool isLinear, bool isPulldown, adc_channel_e channel) {
+configureTempSensorFunction(const char* msg, thermistor_conf_s& cfg, FuncPair& p, bool isLinear, bool isPulldown, adc_channel_e channel,
+		bool useStockTable,
+		const float (&ratioBins)[CLT_STOCK_TABLE_SIZE],
+		const float (&tempValues)[CLT_STOCK_TABLE_SIZE]) {
+	if (useStockTable) {
+		p.stockTable.emplace(ratioBins, tempValues);
+
+		return *p.stockTable;
+	}
+
 	if (isLinear) {
 		p.linear.configure(cfg.resistance_1, cfg.tempC_1, cfg.resistance_2, cfg.tempC_2, -50, 250);
 
@@ -68,8 +79,12 @@ static void configTherm(
 		return;
 	}
 
-	// Configure the conversion function for this sensor
-	sensor.setFunction(configureTempSensorFunction(msg, p_config.config, p, isLinear, isPulldown, p_config.adcChannel));
+	// Configure the conversion function for this sensor. The generic (non-CLT/IAT)
+	// sensors never use the stock table, so the arrays passed here are unused.
+	sensor.setFunction(configureTempSensorFunction(msg, p_config.config, p, isLinear, isPulldown, p_config.adcChannel,
+			false,
+			engineConfiguration->cltStockRatioBins,
+			engineConfiguration->cltStockTempValues));
 }
 
 static void configureTempSensor(
@@ -93,23 +108,61 @@ static void configureTempSensor(
 	sensor.Register();
 }
 
+static void configureCltIatTempSensor(
+		const char* msg,
+		FunctionalSensor& sensor,
+		FuncPair& p,
+		ThermistorConf& p_config,
+		bool isLinear,
+		bool isPulldown,
+		bool useStockTable,
+		const float (&ratioBins)[CLT_STOCK_TABLE_SIZE],
+		const float (&tempValues)[CLT_STOCK_TABLE_SIZE]) {
+	auto channel = p_config.adcChannel;
+
+	// Only register if we have a sensor
+	if (!isAdcChannelValid(channel)) {
+		return;
+	}
+
+	sensor.setFunction(configureTempSensorFunction(msg, p_config.config, p, isLinear, isPulldown, channel,
+			useStockTable, ratioBins, tempValues));
+
+	// Register & subscribe. In stock mode the subscription gain converts MCU volts to the
+	// dimensionless X/1023 ratio expected by StockRatioTempFunc (see design doc §7.2).
+	if (useStockTable) {
+		constexpr float STOCK_CLT_IAT_ADC_SCALE = 6221.0f / 4096.0f; // = 1.5188
+		float gain = STOCK_CLT_IAT_ADC_SCALE / engineConfiguration->adcVcc;
+		AdcSubscription::SubscribeSensor(sensor, channel, 2, gain);
+	} else {
+		AdcSubscription::SubscribeSensor(sensor, channel, 2);
+	}
+	sensor.Register();
+}
+
 void initThermistors() {
 	if (!engineConfiguration->consumeObdSensors) {
-		configureTempSensor(
+		configureCltIatTempSensor(
 				"clt",
 				clt,
 				fclt,
 				engineConfiguration->clt,
 				engineConfiguration->useLinearCltSensor,
-				engineConfiguration->cltSensorPulldown);
+				engineConfiguration->cltSensorPulldown,
+				engineConfiguration->useStockCltSensor,
+				engineConfiguration->cltStockRatioBins,
+				engineConfiguration->cltStockTempValues);
 
-		configureTempSensor(
+		configureCltIatTempSensor(
 				"iat",
 				iat,
 				fiat,
 				engineConfiguration->iat,
 				engineConfiguration->useLinearIatSensor,
-				engineConfiguration->iatSensorPulldown);
+				engineConfiguration->iatSensorPulldown,
+				engineConfiguration->useStockIatSensor,
+				engineConfiguration->iatStockRatioBins,
+				engineConfiguration->iatStockTempValues);
 	}
 
 	configureTempSensor("oil temp", oilTempSensor, foil, engineConfiguration->oilTempSensor, false);

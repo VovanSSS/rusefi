@@ -17,6 +17,7 @@
 #include "pwm_generator_logic.h"
 #include "ignition_controller.h"
 #include "thermistors.h"
+#include "stock_ratio_temp_func.h"
 #include "spark_logic.h"
 
 // PB14 is error LED, configured in board.mk
@@ -157,6 +158,11 @@ static void m74_9_boardDefaultConfiguration() {
 	engineConfiguration->iat.config.tempC_3 = 110;
 	engineConfiguration->iat.config.resistance_3 = 144.2f;
 	engineConfiguration->iat.config.bias_resistor = 1500;
+
+	/* Stock M74.9 CLT/IAT ratio->temperature lookup tables (used when
+	 * useStockCltSensor / useStockIatSensor are enabled). */
+	setDefaultCltIatStockTables();
+
 	engineConfiguration->map.sensor.hwChannel = EFI_ADC_1; // AC3 -> 74HC14 -> RS358A -> PA1
 
 	/* Bosch 0 261 230 217 T-MAP (Lada 21800-1413010):

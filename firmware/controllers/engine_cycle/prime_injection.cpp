@@ -12,12 +12,9 @@
 #endif
 
 floatms_t PrimeController::getPrimeDuration() const {
-	auto clt = Sensor::get(SensorType::Clt);
-
-	// If the coolant sensor is dead, skip the prime. The engine will still start fine, but may take a little longer.
-	if (!clt) {
-		return 0;
-	}
+	// If the coolant sensor is dead, still fire the prime using the configured fallback
+	// temperature. The sensor fault itself is still reported by the sensor checker.
+	float clt = Sensor::get(SensorType::Clt).value_or(engineConfiguration->primeFallbackTemperature);
 
 	// Flex fuel ON (flexCranking) with a present flex sensor selects a 2D table over (coolant, ethanol%) -
 	// the same single toggle that switches the cranking multiplier to its 2D table. Otherwise the 1D curve.
@@ -28,10 +25,10 @@ floatms_t PrimeController::getPrimeDuration() const {
 		primeMassMg = interpolate3d(
 			engineConfiguration->primeFlexTable,
 			engineConfiguration->primeFlexBins, flex,
-			engineConfiguration->primeBins, clt.Value
+			engineConfiguration->primeBins, clt
 		);
 	} else {
-		primeMassMg = interpolate2d(clt.Value, engineConfiguration->primeBins, engineConfiguration->primeValues);
+		primeMassMg = interpolate2d(clt, engineConfiguration->primeBins, engineConfiguration->primeValues);
 	}
 
 	auto primeMass = 0.001f * primeMassMg;	// convert milligram to gram

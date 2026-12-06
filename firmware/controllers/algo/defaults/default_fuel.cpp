@@ -355,6 +355,9 @@ static void setDefaultPriming() {
 	copyArray(engineConfiguration->primeBins, primeBins);
 	copyArray(engineConfiguration->primeValues, primeValues);
 
+	// Fallback coolant temperature used for the priming pulse when the CLT sensor is in error.
+	engineConfiguration->primeFallbackTemperature = 0;
+
 	// Opt-in 2D priming flex table: seed every ethanol row with the same coolant curve so it starts
 	// neutral with respect to ethanol (identical to the non-flex curve) until the user calibrates it.
 	static constexpr uint8_t primeFlexEthanolBins[] = { 0, 35, 65, 100 };

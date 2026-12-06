@@ -67,9 +67,37 @@ TEST(priming, duration) {
 	Sensor::setMockValue(SensorType::Clt, 50);
 	EXPECT_EQ(20, engine->module<PrimeController>()->getPrimeDuration());
 
-	// Without coolant temp, no prime
+	// Without coolant temp, the prime falls back to the configured fallback temperature
+	// (default 0 °C), selecting the first primeValues entry (755 mg -> 0.755 g).
+	EXPECT_CALL(injectorModel, getInjectionDuration(::testing::FloatNear(0.755f, 1e-4f))).WillOnce(Return(7.0f));
 	Sensor::resetMockValue(SensorType::Clt);
-	EXPECT_EQ(0, engine->module<PrimeController>()->getPrimeDuration());
+	EXPECT_EQ(7, engine->module<PrimeController>()->getPrimeDuration());
+}
+
+// When the CLT sensor is in error, getPrimeDuration() uses the configured
+// primeFallbackTemperature instead of dropping the pulse entirely.
+TEST(priming, primeFallbackTemperature) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+
+	MockInjectorModel2 injectorModel;
+	engine->module<InjectorModelPrimary>().set(&injectorModel);
+
+	for (size_t i = 0; i < efi::size(engineConfiguration->primeBins); i++) {
+		engineConfiguration->primeBins[i] = i * 10;
+	}
+	engineConfiguration->primeValues[5] = 75;			  // 50 °C -> 75 mg
+	engineConfiguration->primeFallbackTemperature = 50;	// fallback = 50 °C
+
+	// CLT in error: pulse is computed from the fallback (50 °C -> 0.075 g), not dropped.
+	Sensor::setInvalidMockValue(SensorType::Clt);
+	EXPECT_CALL(injectorModel, getInjectionDuration(0.075f)).WillOnce(Return(20.0f));
+	EXPECT_EQ(20, engine->module<PrimeController>()->getPrimeDuration());
+
+	// Valid CLT: the fallback is NOT used (20 °C -> 40 mg, not the 50 °C fallback).
+	Sensor::setMockValue(SensorType::Clt, 20);			 // 20 °C -> bin 2 -> primeValues[2]
+	engineConfiguration->primeValues[2] = 40;			 // 40 mg (5 mg resolution)
+	EXPECT_CALL(injectorModel, getInjectionDuration(::testing::FloatNear(0.040f, 1e-4f))).WillOnce(Return(13.0f));
+	EXPECT_EQ(13, engine->module<PrimeController>()->getPrimeDuration());
 }
 
 // With flexCranking enabled and a flex sensor present, the priming mass comes from the 2D
