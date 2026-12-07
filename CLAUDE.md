@@ -44,6 +44,49 @@ Outputs are placed in `firmware/deliver/`:
 - `rusefi_update.srec` - Update image for bootloader flashing
 
 
+### Building the Java console (rusEFI tuner)
+
+The tuner UI is the Gradle `:ui` subproject (source under `java_console/`); the
+primary `build.gradle`/`settings.gradle` are at the repo root. Rebuild the console
+JAR with:
+
+```bash
+./gradlew :ui:shadowJar
+```
+
+Output: `console/rusefi_console.jar` (Main-Class `com.rusefi.Launcher`).
+
+The console does **not** embed the `.ini` in the JAR. `IniFileReader.INI_FILE_PATH`
+defaults to `".."` and `RealIniFileProvider` then falls back to `.` (the JVM working
+directory), so it looks for `rusefi*.ini` in the parent dir and the current dir. When
+you run `java -jar console/rusefi_console.jar` from the repo root, copy the generated
+`.ini` to the repo root so it is found automatically (otherwise the console prompts
+for the `.ini`, and the dev-branch signature is not on the download server):
+
+```bash
+cp firmware/tunerstudio/generated/rusefi_m74_9.ini ./rusefi_m74_9.ini
+```
+
+(Alternative: run with `-Dini_file_path=firmware/tunerstudio/generated` instead of
+copying.)
+
+The console does **not** embed the `.ini` in the JAR — at runtime it locates a
+`rusefi*.ini` on disk (or fetches it by signature), and a connected ECU serves its
+own `.ini` from the mass-storage RAM disk. So after a `rusefi_config.txt` /
+`tunerstudio.template.ini` edit, keep three artifacts in sync:
+
+1. **Java field registry** — `bash gen_config_board.sh <board_dir> <short_name>`
+   (from `firmware/`) regenerates
+   `java_console/models/src/main/java/com/rusefi/config/generated/VariableRegistryValues.java`;
+   `:ui:shadowJar` then compiles it. Rebuild the console whenever this changes.
+2. **Board `.ini`** — the same `gen_config_board.sh` writes
+   `firmware/tunerstudio/generated/rusefi_<board>.ini`.
+3. **ECU-side `.ini` (RAM disk)** — `gen_image_board.sh` (or a firmware rebuild after
+   `rm -f firmware/.ramdisk-sentinel`) 7z-compresses the `.ini` into
+   `firmware/hw_layer/mass_storage/ramdisk_image*.h`; the flashed ECU serves that to
+   the console, so without the firmware rebuild the console still won't see new fields.
+
+
 ### Building the m74_9 firmware (DEFAULT = OEM three-stage image)
 
 The m74_9 boot chain is three-stage (OEM resident loader -> OpenBLT -> main app,
@@ -895,6 +938,36 @@ Region assignment on F7: nocache = `MPU_REGION_6` (`mcuconf.h`), guard = `MPU_RE
 ## Microsecond Scheduler Invariant (TIM5/other OC timers)
 
 `hwTimerCallback` in `microsecond_timer_stm32.cpp` **disables the compare notification (CC1IE) before** invoking the callback; `setHardwareSchedulerTimer()` -> `portSetHardwareSchedulerTimer()` (`pwmEnableChannelNotificationI`) is the **only** code that re-enables it. Therefore nothing in the scheduler path may early-return before the arm: a `hasFirmwareError()` gate there (removed 2026-08-11) silently killed the whole event scheduler (soft PWM, watchdog buddy, every scheduled event) on the first ISR after any `firmwareError()` - deterministic brick-until-reboot, WDT firing 2 s later. Engine safety after a fatal error is NOT supposed to come from stopping the scheduler: `firmwareErrorV()` calls `getLimpManager()->fatalError()` which cuts ignition/injection/ETB/trigger input, and `EtbController::setOutput()` gates on `allowElectronicThrottle()`. Bench-calibration failures (ETB TPS autocal) are `warning()`-level, not `firmwareError()`.
+
+### Boot-time prime / soft-PWM drop: TIM5 first compare never fires (2026-12-07, OPEN - hardware-level, NOT a code bug)
+
+**Symptom.** The priming pulse (and, by the same mechanism, every soft-PWM output scheduled at key-on) does NOT fire on the very first boot (power applied / firmware flash reset), but DOES fire on a subsequent power-cycle / re-ignition. User words: "power applied -> no pulse; turn off/on -> pulse fires. The pulse must fire from boot."
+
+**Confirmed by temporary instrumentation (since removed).** At boot the chain is:
+```
+PRIME_SCHEDULE delayMs=600.0   <- PrimeController::onIgnitionStateChanged() ran and called getScheduler()->schedule()
+PRIME_SCHEDULED=1              <- schedule() returned TRUE, task accepted into the queue
+(no PRIME_ENTER)               <- onPrimeStart() never ran - the scheduled callback was dropped
+```
+So the task IS inserted into the queue and the compare is armed, but the callback never executes. `single_timer_executor.cpp:76-92` (`schedule` -> `onInserted` -> `scheduleTimerCallback`) is logically correct; `getTimeNowNt()` is `WrapAround62(TIM5->CNT)` (`efitime.cpp:19-21`), so `compare = (uint32_t)(getTimeNowNt() + 600ms)` is always `CNT + 2.4M` - the arm value is right.
+
+**Ruled OUT by code (verified, not guessed):**
+- `hwStarted == false` at schedule time: `initSingleTimerExecutorHardware()` runs at `hardware.cpp:301` (before `initRtc()` at `:305` and before the first slow callback), and `initMicrosecondTimer()` sets `hwStarted=true` (`microsecond_timer.cpp:293`).
+- First CC1IE/NVIC arm broken: `initMicrosecondTimer()` calls `validateHardwareTimer()` (`microsecond_timer.cpp:271-288`), which schedules a 10 ms event, sleeps 12 ms and asserts it fired during a WFI sleep - the first arm works.
+- RTC `setTimeNowUs()` ("Time is changed to ...") corrupts the tick: `getTimeNowNt()` is purely TIM5-CNT-derived and RTC-independent; `WrapAround62::update()` keeps the low 32 bits == TIM5 CNT always.
+- SysTick-ISR slow callback vs `CriticalSectionLocker`/priority: the boot prime is actually scheduled from the MAIN THREAD (the first `PeriodicTask()` runs synchronously in `initPeriodicEvents()`), and `isLocked()` is true in both thread and ISR contexts (`chSysLock`/`chSysLockFromISR` both set `lock_cnt=1`). No `reentrantFlag`-stuck path.
+- Late `initRtc()` -> backup-domain reset clears TIM5 clock/sleep-gate: m74_9 uses LSI (`mcuconf.h:109 STM32_RTCSEL_LSI`), so `hal_lld_rtc_fixup()` compiles to the WEAK no-op (`rtc_helper.cpp:32-34`); the `RCC->BDCR |= BDRST` body sits under `#if STM32_RTCSEL == LSE` (`stm32f4xx_rtc.cpp:33`) and `stm32f4xx_rtc.cpp` is NOT even compiled for AT32. The only real BDRST runs in `halInit()` (`hal_lld.c:60-64`) BEFORE `pwmStart()` - it cannot clear a not-yet-set bit.
+- Any other late TIM5 disruptor: full grep of the boot path for `RCC->APB1ENR/APB1LPENR/APB1RSTR/BDCR` and `rccEnable/Disable/ResetTIM5` found NOTHING that writes TIM5's clock bits after `pwmStart()`.
+
+TIM5 is genuinely 32-bit (`PMEN` set, `hal_pwm_lld.c:607-611`), so the TMR2 "missing PMEN" class does not apply.
+
+**Conclusion.** The scheduler software is correct; there is no software clock-gate and no logic bug. The failure is a HARDWARE-level TIM5 CC1/compare/clock fault on the first boot (same undocumented-silicon family as the TMR2 saga - see the TMR2 sections). It is not confirmable from source.
+
+**Decisive hardware evidence still needed.** At the moment the prime is overdue, read `SCHEDULER_TIMER_DEVICE->CNT` twice across a ~100 ms `chThdSleepMilliseconds` (a real WFI window) plus `RCC->APB1LPENR` bit 3 (`TIM5LPEN`) and `TIM5->DIER/CCR1/CCMR1/CCER`. A small `cnt` delta vs the expected ~400000 proves a sleep-gate; `TIM5LPEN==0` names it directly. The existing WDT dump (`microsecond_timer.cpp:136-169`) already reads CNT/DIER/SR/CR1/CCR1/CCMR1/CCER and `APB1ENR`, but OMITS `APB1LPENR`, and its trigger uses the (possibly gated) `nowNt` - so a sleep-gated TIM5 self-suppresses the watchdog (the blind spot that keeps this silent).
+
+**Co-affected boot-time events** (same executor, so same drop): `watchDogBuddyCallback` (1 s self-reschedule), and every soft-PWM output (`pwm_generator_logic.cpp` `togglePwmState` -> `m_executor->schedule`) - fuel pump, ETB dither, idle valve/IAC, fan, tachometer, boost/VVT solenoids. NOT affected: the L9779 WDA feed (moved off TIM5 to free-running TMR7, 2026-08-31).
+
+**Recommended fix.** (1) Add `RCC->APB1LPENR` + `TIM5LPEN` to the WDT register dump; (2) make the WDT trigger wall-clock-independent (compare against `chVTGetSystemTimeX()`/SysTick instead of the possibly-gated `nowNt`); (3) if the sleep-gate is confirmed, re-assert `rccEnableTIM5(true)` after boot (or make the executor self-heal by re-arming on a non-advancing CNT). Files: `firmware/hw_layer/microsecond_timer/microsecond_timer.cpp`, `firmware/hw_layer/hardware.cpp`.
 
 ## Spark/injection-vs-CKP latency: the <= 1-tooth scheduling lead is the structural bottleneck (2026-08-29 analysis)
 
