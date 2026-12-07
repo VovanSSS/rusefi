@@ -106,19 +106,6 @@ TEST(StockRatio, OpenCircuit) {
 	expectError(clt, 0.9801f, UnexpectedCode::High);    // just above 0.98
 }
 
-TEST(StockRatio, AdcScale) {
-	constexpr float K = 6221.0f / 4096.0f;           // = 1.51879883…
-	ASSERT_NEAR(1.518799f, K, EPS4D);
-
-	constexpr float adcVcc = 3.3f;
-	float gain = K / adcVcc;                          // ratio per MCU volt
-	ASSERT_NEAR(0.460242f, gain, EPS4D);
-
-	// ratio = V_mcu · gain
-	ASSERT_NEAR(0.099782f, 0.21680f * gain, EPS4D);  // -> 89.5 °C
-	ASSERT_NEAR(0.617298f, 1.34121f * gain, EPS4D);  // -> 20 °C
-}
-
 TEST(StockRatio, VoltageToTemp) {
 	CltStock clt(cltRatio, cltDegC);
 	const float gain = 6221.0f / 4096.0f / 3.3f;      // 0.460242
@@ -211,9 +198,9 @@ TEST(StockRatio, CltFlagEnabledUsesStockTable) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE, [](engine_configuration_s* cfg) {
 		cfg->clt.adcChannel = CH;
 		cfg->useStockCltSensor = 1;        // stock table enabled
-		// The M74.9 ADC reference is 3.3 V; the TEST_ENGINE default is 3.0 V, which would
-		// skew the subscription gain (K/adcVcc) and the resulting ratio.
-		cfg->adcVcc = 3.3f;
+		// Stock-mode subscription gain is now divider/supply = 2.0/5.0 = 0.4. TEST_ENGINE
+		// leaves analogInputDividerCoefficient at its host default 0, so set the M74.9 divider.
+		cfg->analogInputDividerCoefficient = 2.0f;
 	});
 
 	// TEST_ENGINE's applyEngineType() sets mafAdcChannel = EFI_ADC_1 *after* the board
@@ -239,14 +226,47 @@ TEST(StockRatio, CltFlagEnabledUsesStockTable) {
 	// path is exercised.
 	Sensor::resetMockValue(SensorType::Clt);
 
-	// V_mcu = 1.3412 V -> ratio = 0.6173 -> ~20 °C (subscription gain = 1.5188/3.3).
+	// V_mcu = 1.3412 V -> ratio = 1.3412 * (divider/supply) = 1.3412 * 0.4 = 0.53648 -> ~27.8 °C.
 	setMockAdcVoltage(CH, 1.3412f);
 	AdcSubscription::UpdateSubscribers(getTimeNowNt());
 
 	auto r = Sensor::get(SensorType::Clt);
 	ASSERT_TRUE(r.Valid);
-	ASSERT_NEAR(20.00f, r.Value, EPS2D);
+	ASSERT_NEAR(27.80f, r.Value, EPS2D);
 
 	// raw is already the ratio = V_mcu · gain, not the node voltage.
-	ASSERT_NEAR(0.617298f, Sensor::getRaw(SensorType::Clt), EPS4D);
+	ASSERT_NEAR(0.53648f, Sensor::getRaw(SensorType::Clt), EPS4D);
+}
+
+TEST(StockRatio, StockGainIsDividerOverSupply) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE, [](engine_configuration_s* cfg) {
+		cfg->clt.adcChannel = CH;
+		cfg->useStockCltSensor = 1;        // stock table enabled
+		cfg->analogInputDividerCoefficient = 2.0f;   // M74.9 CLT/IAT divider 2:1
+	});
+
+	// TEST_ENGINE's applyEngineType() sets mafAdcChannel = EFI_ADC_1 *after* the board
+	// callback above runs, so this must be disabled here, not in the callback. In host
+	// tests the file-static mafCurve binds invalid table references and delivering ADC
+	// samples to it hangs (see CLAUDE.md / MapSensorReconfiguration).
+	engineConfiguration->mafAdcChannel = EFI_ADC_NONE;
+	engineConfiguration->maf2AdcChannel = EFI_ADC_NONE;
+
+	copyArray(engineConfiguration->cltStockRatioBins, cltRatio);
+	copyArray(engineConfiguration->cltStockTempValues, cltDegC);
+	initNewSensors();
+
+	// EngineTestHelper mocks CLT to 70 °C; clear it so the real ADC subscription path runs.
+	Sensor::resetMockValue(SensorType::Clt);
+
+	// V_mcu = 2.0 V -> ratio = 2.0 * (divider/supply) = 2.0 * 0.4 = 0.8.
+	setMockAdcVoltage(CH, 2.0f);
+	AdcSubscription::UpdateSubscribers(getTimeNowNt());
+
+	// getRaw is the ratio (the converter input), not the node voltage.
+	ASSERT_NEAR(0.8f, Sensor::getRaw(SensorType::Clt), EPS4D);
+
+	auto r = Sensor::get(SensorType::Clt);
+	ASSERT_TRUE(r.Valid);
+	ASSERT_NEAR(1.6608f, r.Value, EPS2D);
 }

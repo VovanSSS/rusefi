@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "adc_subscription.h"
+#include "adc_inputs.h"
 #include "functional_sensor.h"
 #include "linear_func.h"
 #include "thermistor_func.h"
@@ -131,8 +132,11 @@ static void configureCltIatTempSensor(
 	// Register & subscribe. In stock mode the subscription gain converts MCU volts to the
 	// dimensionless X/1023 ratio expected by StockRatioTempFunc (see design doc §7.2).
 	if (useStockTable) {
-		constexpr float STOCK_CLT_IAT_ADC_SCALE = 6221.0f / 4096.0f; // = 1.5188
-		float gain = STOCK_CLT_IAT_ADC_SCALE / engineConfiguration->adcVcc;
+		// Stock table maps X/1023 = R/(R + R_pullup) = V_node / V_supply.
+		// V_node = V_mcu * divider, so feed the converter ratio = V_mcu * (divider / supply).
+		// Must match the thermistor path (divider 2.0, supply 5.0 V) so both read the same °C.
+		const float gain = getAnalogInputDividerCoefficient(channel)
+			/ get_board_override_result(custom_board_getThermistorSupplyVoltage, 5.0f, channel);
 		AdcSubscription::SubscribeSensor(sensor, channel, 2, gain);
 	} else {
 		AdcSubscription::SubscribeSensor(sensor, channel, 2);
