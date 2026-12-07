@@ -4,23 +4,22 @@
 #include "generated_lookup_meta.h"
 #include <rusefi/interpolation.h>
 
-// Faithful port of the stock M74.9 lookup-table «ratio X/1023 → temperature».
-// The input is already a dimensionless ratio X/1023 (0..1), derived from raw_12bit:
-//   X/1023 = 1.5188 * raw_12bit / 4095
-// Neither bias_resistor nor supply voltage is used for the conversion.
-// Short-to-ground threshold: 0.05 V of the node expressed as a ratio (see design §8).
-constexpr float SHORT_RATIO = 0.05f * 6221.0f / 4096.0f / (2.0f * 3.3f); // ≈ 0.0115
+// [tag:m749_stock_temp_scale] The complete stock input chain is
+// (4096/6212) * (4096/1636) * (1023/2560) * (6221/4096).
+// Its result is X ~= 1.0019385 * ADC10, not 1.5188 * ADC10.
+constexpr float M749_STOCK_ADC_CHAIN_SCALE = 6364083.0f / 6351770.0f;
+constexpr float M749_STOCK_SHORT_RATIO = M749_STOCK_ADC_CHAIN_SCALE * 0.05f / 3.3f;
 
 template<int TSize>
 class StockRatioTempFunc final : public SensorConverter {
 public:
 	StockRatioTempFunc(const float (&ratioBins)[TSize],
-	                   const float (&tempValues)[TSize])
-		: m_bins(ratioBins), m_values(tempValues) {}
+	                   const float (&tempValues)[TSize],
+	                   float shortRatio = M749_STOCK_SHORT_RATIO)
+		: m_bins(ratioBins), m_values(tempValues), m_shortRatio(shortRatio) {}
 
 	SensorResult convert(float ratio) const override {
-		// Open/short in ratio terms. Short-to-ground threshold ≈ 0.0115, open > 0.98.
-		if (ratio < SHORT_RATIO) {
+		if (ratio < m_shortRatio) {
 			return UnexpectedCode::Low;    // short to ground
 		}
 		if (ratio > 0.98f) {
@@ -45,6 +44,7 @@ public:
 private:
 	const float (&m_bins)[TSize];
 	const float (&m_values)[TSize];
+	const float m_shortRatio;
 };
 
 void setDefaultCltIatStockTables();

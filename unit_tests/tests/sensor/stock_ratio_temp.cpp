@@ -5,7 +5,7 @@
  * (StockRatioTempFunc<TSize>) and its sensor-level integration via the
  * useStockCltSensor flag.
  *
- * See docs/m749_clt_iat_stock_port_design_ru.md §13 for the full test logic,
+ * See docs/m749_clt_iat_cold_error_root_cause.md §10 for the full ADC chain,
  * and docs/m749_clt_iat_stock_analysis.md for the calibration tables.
  */
 
@@ -18,6 +18,7 @@
 #include "init.h"
 #include "boards.h"
 #include "adc_subscription.h"
+#include "board_overrides.h"
 
 // CLT (ДТОЖ), id 0x12A — bins = X/1023, values = °C.
 static const float cltRatio[17] = {
@@ -96,8 +97,8 @@ TEST(StockRatio, Clamping) {
 TEST(StockRatio, ShortCircuit) {
 	CltStock clt(cltRatio, cltDegC);
 	expectError(clt, 0.0f, UnexpectedCode::Low);                        // hard short to ground
-	expectError(clt, SHORT_RATIO - 0.0005f, UnexpectedCode::Low);       // just below threshold
-	expectTemp(clt, SHORT_RATIO + 0.0001f, 123.68f);                    // just above threshold, clamps to first node
+	expectError(clt, M749_STOCK_SHORT_RATIO - 0.0005f, UnexpectedCode::Low);       // just below threshold
+	expectTemp(clt, M749_STOCK_SHORT_RATIO + 0.0001f, 123.68f);                    // just above threshold, clamps to first node
 }
 
 TEST(StockRatio, OpenCircuit) {
@@ -108,15 +109,15 @@ TEST(StockRatio, OpenCircuit) {
 
 TEST(StockRatio, VoltageToTemp) {
 	CltStock clt(cltRatio, cltDegC);
-	const float gain = 6221.0f / 4096.0f / 3.3f;      // 0.460242
+	const float gain = M749_STOCK_ADC_CHAIN_SCALE / 3.3f;
 
 	auto via = [&](float vmcu) { return clt.convert(vmcu * gain); };
 
 	auto r = via(0.0f);    ASSERT_FALSE(r.Valid); ASSERT_EQ(UnexpectedCode::Low, r.Code);
-	r = via(0.2168f); ASSERT_TRUE(r.Valid); ASSERT_NEAR(89.50f, r.Value, EPS2D);
-	r = via(1.3412f); ASSERT_TRUE(r.Valid); ASSERT_NEAR(20.00f, r.Value, EPS2D);
-	r = via(2.0853f); ASSERT_TRUE(r.Valid); ASSERT_NEAR(-30.00f, r.Value, EPS2D);
-	r = via(2.2f);    ASSERT_FALSE(r.Valid); ASSERT_EQ(UnexpectedCode::High, r.Code);
+	r = via(0.32864352f); ASSERT_TRUE(r.Valid); ASSERT_NEAR(89.50f, r.Value, EPS2D);
+	r = via(2.03314212f); ASSERT_TRUE(r.Valid); ASSERT_NEAR(20.00f, r.Value, EPS2D);
+	r = via(3.16100774f); ASSERT_TRUE(r.Valid); ASSERT_NEAR(-30.00f, r.Value, EPS2D);
+	r = via(3.23f);    ASSERT_FALSE(r.Valid); ASSERT_EQ(UnexpectedCode::High, r.Code);
 	r = via(3.3f);    ASSERT_FALSE(r.Valid); ASSERT_EQ(UnexpectedCode::High, r.Code);
 }
 
@@ -125,7 +126,7 @@ static float ratioToR(float ratio, float pullup) { return pullup * ratio / (1.0f
 static float rToRatio(float r, float pullup) { return r / (r + pullup); }
 
 TEST(StockRatio, ResistanceRoundTrip) {
-	const float Rp = 1500.0f;
+	const float Rp = 2150.0f;
 	CltStock clt(cltRatio, cltDegC);
 	CltStock iat(iatRatio, iatDegC);
 
@@ -176,6 +177,21 @@ TEST(StockRatio, ResultBounds) {
 // Auxiliary valid ADC channel for the integration tests.
 constexpr adc_channel_e CH = EFI_ADC_12;
 
+struct ScopedM749StockElectricalOverrides {
+	std::optional<setup_custom_get_adc_float_type> supply = custom_board_getThermistorSupplyVoltage;
+	std::optional<setup_custom_get_adc_float_type> divider = custom_board_getAnalogInputDividerCoefficient;
+
+	ScopedM749StockElectricalOverrides() {
+		custom_board_getThermistorSupplyVoltage = [](adc_channel_e) { return 3.3f; };
+		custom_board_getAnalogInputDividerCoefficient = [](adc_channel_e) { return 1.0f; };
+	}
+
+	~ScopedM749StockElectricalOverrides() {
+		custom_board_getThermistorSupplyVoltage = supply;
+		custom_board_getAnalogInputDividerCoefficient = divider;
+	}
+};
+
 TEST(StockRatio, CltFlagDisabledUsesThermistor) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE, [](engine_configuration_s* cfg) {
 		cfg->clt.adcChannel = CH;          // arbitrary valid channel
@@ -197,11 +213,10 @@ TEST(StockRatio, CltFlagDisabledUsesThermistor) {
 TEST(StockRatio, CltFlagEnabledUsesStockTable) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE, [](engine_configuration_s* cfg) {
 		cfg->clt.adcChannel = CH;
-		cfg->useStockCltSensor = 1;        // stock table enabled
-		// Stock-mode subscription gain is now divider/supply = 2.0/5.0 = 0.4. TEST_ENGINE
-		// leaves analogInputDividerCoefficient at its host default 0, so set the M74.9 divider.
+		cfg->useStockCltSensor = 1;
 		cfg->analogInputDividerCoefficient = 2.0f;
 	});
+	ScopedM749StockElectricalOverrides overrides;
 
 	// TEST_ENGINE's applyEngineType() sets mafAdcChannel = EFI_ADC_1 *after* the board
 	// callback above runs, so this must be disabled here, not in the callback. In host
@@ -226,24 +241,23 @@ TEST(StockRatio, CltFlagEnabledUsesStockTable) {
 	// path is exercised.
 	Sensor::resetMockValue(SensorType::Clt);
 
-	// V_mcu = 1.3412 V -> ratio = 1.3412 * (divider/supply) = 1.3412 * 0.4 = 0.53648 -> ~27.8 °C.
 	setMockAdcVoltage(CH, 1.3412f);
 	AdcSubscription::UpdateSubscribers(getTimeNowNt());
 
 	auto r = Sensor::get(SensorType::Clt);
 	ASSERT_TRUE(r.Valid);
-	ASSERT_NEAR(27.80f, r.Value, EPS2D);
+	ASSERT_NEAR(39.3931f, r.Value, EPS2D);
 
-	// raw is already the ratio = V_mcu · gain, not the node voltage.
-	ASSERT_NEAR(0.53648f, Sensor::getRaw(SensorType::Clt), EPS4D);
+	ASSERT_NEAR(0.40721210f, Sensor::getRaw(SensorType::Clt), EPS4D);
 }
 
-TEST(StockRatio, StockGainIsDividerOverSupply) {
+TEST(StockRatio, StockGainIncludesFullAdcChain) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE, [](engine_configuration_s* cfg) {
 		cfg->clt.adcChannel = CH;
-		cfg->useStockCltSensor = 1;        // stock table enabled
-		cfg->analogInputDividerCoefficient = 2.0f;   // M74.9 CLT/IAT divider 2:1
+		cfg->useStockCltSensor = 1;
+		cfg->analogInputDividerCoefficient = 2.0f;
 	});
+	ScopedM749StockElectricalOverrides overrides;
 
 	// TEST_ENGINE's applyEngineType() sets mafAdcChannel = EFI_ADC_1 *after* the board
 	// callback above runs, so this must be disabled here, not in the callback. In host
@@ -259,14 +273,46 @@ TEST(StockRatio, StockGainIsDividerOverSupply) {
 	// EngineTestHelper mocks CLT to 70 °C; clear it so the real ADC subscription path runs.
 	Sensor::resetMockValue(SensorType::Clt);
 
-	// V_mcu = 2.0 V -> ratio = 2.0 * (divider/supply) = 2.0 * 0.4 = 0.8.
 	setMockAdcVoltage(CH, 2.0f);
 	AdcSubscription::UpdateSubscribers(getTimeNowNt());
 
-	// getRaw is the ratio (the converter input), not the node voltage.
-	ASSERT_NEAR(0.8f, Sensor::getRaw(SensorType::Clt), EPS4D);
+	ASSERT_NEAR(0.60723546f, Sensor::getRaw(SensorType::Clt), EPS4D);
 
 	auto r = Sensor::get(SensorType::Clt);
 	ASSERT_TRUE(r.Valid);
-	ASSERT_NEAR(1.6608f, r.Value, EPS2D);
+	ASSERT_NEAR(20.9763f, r.Value, EPS2D);
+}
+
+// [tag:m749_stock_temp_scale] MCU voltages recovered from the 2026-12-07 hot MLG.
+TEST(StockRatio, HotLogStockScale) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE, [](engine_configuration_s* cfg) {
+		cfg->clt.adcChannel = EFI_ADC_12;
+		cfg->iat.adcChannel = EFI_ADC_6;
+		cfg->useStockCltSensor = 1;
+		cfg->useStockIatSensor = 1;
+		cfg->analogInputDividerCoefficient = 2.0f;
+	});
+	ScopedM749StockElectricalOverrides overrides;
+	engineConfiguration->mafAdcChannel = EFI_ADC_NONE;
+	engineConfiguration->maf2AdcChannel = EFI_ADC_NONE;
+	copyArray(engineConfiguration->cltStockRatioBins, cltRatio);
+	copyArray(engineConfiguration->cltStockTempValues, cltDegC);
+	copyArray(engineConfiguration->iatStockRatioBins, iatRatio);
+	copyArray(engineConfiguration->iatStockTempValues, iatDegC);
+	initNewSensors();
+	Sensor::resetMockValue(SensorType::Clt);
+	Sensor::resetMockValue(SensorType::Iat);
+
+	setMockAdcVoltage(EFI_ADC_12, 0.41132655f);
+	setMockAdcVoltage(EFI_ADC_6, 1.39668374f);
+	AdcSubscription::UpdateSubscribers(getTimeNowNt());
+
+	ASSERT_NEAR(0.12488603f, Sensor::getRaw(SensorType::Clt), EPS4D);
+	ASSERT_NEAR(0.42405795f, Sensor::getRaw(SensorType::Iat), EPS4D);
+	auto clt = Sensor::get(SensorType::Clt);
+	auto iat = Sensor::get(SensorType::Iat);
+	ASSERT_TRUE(clt.Valid);
+	ASSERT_TRUE(iat.Valid);
+	ASSERT_NEAR(82.0304f, clt.Value, EPS2D);
+	ASSERT_NEAR(31.3780f, iat.Value, EPS2D);
 }

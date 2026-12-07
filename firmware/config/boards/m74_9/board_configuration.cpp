@@ -20,6 +20,9 @@
 #include "stock_ratio_temp_func.h"
 #include "spark_logic.h"
 
+static constexpr float M749_THERMISTOR_SUPPLY_VOLTAGE = 3.3f;
+static constexpr float M749_THERMISTOR_PULLUP_OHMS = 2150.0f;
+
 // PB14 is error LED, configured in board.mk
 Gpio getCommsLedPin() {
 	// this board has LEDs
@@ -146,18 +149,19 @@ static void m74_9_boardDefaultConfiguration() {
 
 	engineConfiguration->clt.adcChannel = EFI_ADC_39; // ADC3 PF5
 	engineConfiguration->iat.adcChannel = EFI_ADC_32; // ADC3 PF6
+	engineConfiguration->clt.config.bias_resistor = M749_THERMISTOR_PULLUP_OHMS;
 
 	/* IAT = the NTC inside the Bosch 0 261 230 217 T-MAP (pin 2). Steinhart-Hart
 	 * reference points from the datasheet NTC table:
 	 *   -20C = 15458, 40C = 1174, 110C = 144.2 ohm
-	 * Board pullup on thermistor inputs is 1500 ohm. */
+	 * CLT/IAT have 2150 ohm pull-ups to the buffered 3.3 V rail. */
 	engineConfiguration->iat.config.tempC_1 = -20;
 	engineConfiguration->iat.config.resistance_1 = 15458;
 	engineConfiguration->iat.config.tempC_2 = 40;
 	engineConfiguration->iat.config.resistance_2 = 1174;
 	engineConfiguration->iat.config.tempC_3 = 110;
 	engineConfiguration->iat.config.resistance_3 = 144.2f;
-	engineConfiguration->iat.config.bias_resistor = 1500;
+	engineConfiguration->iat.config.bias_resistor = M749_THERMISTOR_PULLUP_OHMS;
 
 	/* Stock M74.9 CLT/IAT ratio->temperature lookup tables (used when
 	 * useStockCltSensor / useStockIatSensor are enabled). */
@@ -240,6 +244,9 @@ static void m74_9_boardConfigOverrides() {
 	 * every boot because the stored tune predates the ADC3 slow sampling. */
 	engineConfiguration->clt.adcChannel = EFI_ADC_39; // ADC3 PF5
 	engineConfiguration->iat.adcChannel = EFI_ADC_32; // ADC3 PF6
+	/* The pull-ups are board constants; stored tunes predate the corrected value. */
+	engineConfiguration->clt.config.bias_resistor = M749_THERMISTOR_PULLUP_OHMS;
+	engineConfiguration->iat.config.bias_resistor = M749_THERMISTOR_PULLUP_OHMS;
 
 	/* Individual COP coils: the stored tune predates the fix and holds
 	 * IM_WASTED_SPARK, which only schedules two of the four L9779 ignition
@@ -336,6 +343,11 @@ static void m74_9_boardConfigOverrides() {
  * ~5.0 V at rest and at full pedal.
  */
 float getAnalogInputDividerCoefficient(adc_channel_e hwChannel) {
+	// CLT/IAT use unity-buffered 3.3 V inputs, not the generic 2:1 divider.
+	if (hwChannel == EFI_ADC_32 || hwChannel == EFI_ADC_39) {
+		return 1.0f;
+	}
+
 	if (hwChannel == EFI_ADC_1 || hwChannel == EFI_ADC_10 || hwChannel == EFI_ADC_11 || hwChannel == EFI_ADC_12 || hwChannel == EFI_ADC_13) {
 		return 1.555f;
 	}
@@ -354,6 +366,14 @@ float getAnalogInputDividerCoefficient(adc_channel_e hwChannel) {
 		return 1.0f;
 	}
 	return engineConfiguration->analogInputDividerCoefficient;
+}
+
+static float m74_9_getThermistorSupplyVoltage(adc_channel_e channel) {
+	if (channel == EFI_ADC_32 || channel == EFI_ADC_39) {
+		return M749_THERMISTOR_SUPPLY_VOLTAGE;
+	}
+
+	return 5.0f;
 }
 
 static struct l9779_config l9779_cfg = {
@@ -870,6 +890,7 @@ void setup_custom_board_overrides() {
 	custom_board_InitHardware = m74_9_boardInitHardware;
 	custom_board_DefaultConfiguration = m74_9_boardDefaultConfiguration;
 	custom_board_ConfigOverrides = m74_9_boardConfigOverrides;
+	custom_board_getThermistorSupplyVoltage = m74_9_getThermistorSupplyVoltage;
 	custom_board_getMetaOutputsCount = boardGetMetaOutputsCount;
 	custom_board_getMetaDcOutputsCount = boardGetMetaDcOutputsCount;
 #if EFI_CAN_SUPPORT

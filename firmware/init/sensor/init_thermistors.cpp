@@ -48,7 +48,9 @@ configureTempSensorFunction(const char* msg, thermistor_conf_s& cfg, FuncPair& p
 		const float (&ratioBins)[CLT_STOCK_TABLE_SIZE],
 		const float (&tempValues)[CLT_STOCK_TABLE_SIZE]) {
 	if (useStockTable) {
-		p.stockTable.emplace(ratioBins, tempValues);
+		const float supplyVoltage = get_board_override_result(custom_board_getThermistorSupplyVoltage, 5.0f, channel);
+		const float shortRatio = M749_STOCK_ADC_CHAIN_SCALE * 0.05f / supplyVoltage;
+		p.stockTable.emplace(ratioBins, tempValues, shortRatio);
 
 		return *p.stockTable;
 	}
@@ -129,13 +131,10 @@ static void configureCltIatTempSensor(
 	sensor.setFunction(configureTempSensorFunction(msg, p_config.config, p, isLinear, isPulldown, channel,
 			useStockTable, ratioBins, tempValues));
 
-	// Register & subscribe. In stock mode the subscription gain converts MCU volts to the
-	// dimensionless X/1023 ratio expected by StockRatioTempFunc (see design doc §7.2).
 	if (useStockTable) {
-		// Stock table maps X/1023 = R/(R + R_pullup) = V_node / V_supply.
-		// V_node = V_mcu * divider, so feed the converter ratio = V_mcu * (divider / supply).
-		// Must match the thermistor path (divider 2.0, supply 5.0 V) so both read the same °C.
-		const float gain = getAnalogInputDividerCoefficient(channel)
+		// [tag:m749_stock_temp_scale] Reproduce the complete stock ADC chain. On m74_9
+		// divider=1 and supply=3.3 V, so gain is 0.3036177 rather than 0.4.
+		const float gain = M749_STOCK_ADC_CHAIN_SCALE * getAnalogInputDividerCoefficient(channel)
 			/ get_board_override_result(custom_board_getThermistorSupplyVoltage, 5.0f, channel);
 		AdcSubscription::SubscribeSensor(sensor, channel, 2, gain);
 	} else {

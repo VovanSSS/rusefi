@@ -2095,46 +2095,28 @@ air/torque side in docs/m749_throttle_idle_*.md):
 
 ## Console self-burn loop ("nobody pressed Burn" mystery) - root cause (2026-08-24)
 
-## m74_9 CLT/IAT: bias rail is battery-TRACKING VTRK (VBATT/2.5), NOT regulated 5V (analysis 2026-08-29, corrected)
+## m74_9 CLT/IAT analog inputs and stock tables
 
-Chain (all verified from code + logs): NTC -> 2:1 divider (REAL, on the board) -> ADC3 slow (EFI_ADC_32=IAT/EFI_ADC_39=CLT; VDDA = L9779 V3V3, measured stable at 3.37V via internalVref channel across sessions) -> x 2.0 (global analogInputDividerCoefficient - CORRECT for the physical 2:1 divider, do NOT change to 1.0) -> ResistanceFunc (supply HARDCODED 5.0V in init_thermistors.cpp) -> Steinhart-Hart.
-
-The thermistor pull-up rail is the L9779 VTRK tracking supply =
-VBATT/2.5 (battery-proportional BY DESIGN; "5V" only at a 12.5V
-battery), while the firmware assumes fixed 5.0. Model fits ALL
-observations: at VBATT 14.4 (VTRK 5.76): +5C real reads -33C (the
-user's -30), 90C reads 86.4, 100C reads 94.7 - the hot zone "a few
-degrees off" exactly as the user reported; at VBATT 12.5 everything
-reads exact. "Values wander with voltage" is the same mechanism: the
-bias is f(VBATT). The cold-end error explodes because the junction
-voltage approaches the rail where R = 1500/(5/V-1) is steepest. The
-08-25 bench fit proves the chain exact: rawclt 0.702V -> 245 ohm ->
-89.5C. P0118/P0113 are CORRECT open-circuit detection (open input = rail
-through the 2:1 divider = >4.9V scaled).
-
-Fix plan: (1) firmware - use the real bias = measured VBATT x 0.4
-(VTRK = VBATT/2.5, confirm in the L9779 datasheet, board constant);
-VBATT already measured on PA6 (8.02 divider). (2) optional VREFINT
-rescale - cosmetic, VDDA is stable. (3) hardware - move the pull-ups to
-VDDA: fully ratiometric, battery-independent, full cold range.
-
-UPDATE 2026-09-18: the firmware tracking fix (1) was IMPLEMENTED and then
-REMOVED. It made CLT/IAT JUMP with battery voltage instead of holding steady:
-the resistance math read the live BatteryVoltage sensor (20 Hz low-pass) as
-the bias supply, while the thermistor raw voltage is 2 Hz low-passed - so on
-any battery transient the supply stepped fast and the raw lagged, producing a
-spurious temperature spike. Reverted to the fixed 5.0 V supply. The static
-bias error at a non-12.5 V battery is back; the durable fix is option (3),
-move the pull-ups to VDDA (regulated, ratiometric).
-
-STOCK ground truth (2026-12-06, see docs/m749_clt_iat_stock_analysis.md): the stock ECU
-stores CLT/IAT as 17-point VOLTAGE->temperature lookup curves (CLT id 0x12A, IAT id 0x106),
-NOT resistance->temperature, with NO stored R_pullup/V_supply. ADC = 10-bit @ 3.3V (ADC3,
-CLT=PC3/ch13, IAT=PC4/ch14, 480-cycle sample), and a firmware divider scalar 0x910 = 6221
-(=1.5188, i.e. ~0.66:1 board divider - NOT the clone's 2:1 + x2.0). Equivalent NTC:
-R/R_pullup = X/(1023-X), beta ~3966K (CLT) / ~3378K (IAT), R25 ~1.20x / 0.86x R_pullup;
-table clamps at -41.5C (~3.23V). Open/short thresholds live in FUN_080aa0b4 (lower 0x20004730,
-upper 0x20004758, status 0x2000471C), open = ADC at full scale.
+- **Documented hardware:** CLT/IAT have unity-buffered inputs and 2150 ohm pull-ups to 3.3 V
+  (`rusefi/m74.9` `hardware/m749.kicad_sch`; `fw-m74.9/docs/temperature-inputs.md`). They do NOT use
+  the generic 2:1 divider or a 5 V thermistor supply. `board_configuration.cpp` returns divider 1.0
+  for EFI_ADC_32/39, installs a 3.3 V per-channel supply override and forces bias 2150 ohm in both
+  DefaultConfiguration and ConfigOverrides so old saved tunes are corrected too.
+- **[tag:m749_stock_temp_scale] Full stock ADC chain:** median5(ADC10) -> `floor(4096*r/6212)` ->
+  `floor(4096*q/1636)` -> `floor(1023*t/2560)` -> `floor(6221*a/4096)`. Therefore
+  `X = F*r`, `F = 6364083/6351770 = 1.001938514776`; the final 1.5188 scalar compensates earlier
+  attenuation. It is NOT applied directly to the physical ADC count. The former 4.3455 V rail claim
+  was an incomplete-chain artifact; do not use it.
+- **Current stock subscription:** `gain = F*divider/supply`, which is 0.3036177 on m74_9, not 0.4
+  or 1.5188/3.3. Short threshold is `F*0.05/supply` and is passed to `StockRatioTempFunc`; the old
+  global `SHORT_RATIO` and stale 1.5188 formula were removed. See
+  `docs/m749_clt_iat_cold_error_root_cause.md` sections 8-11 for disassembly, MLG math and validation.
+- **Regression coverage:** `StockRatio.HotLogStockScale` drives the full ADC subscription/converter
+  path with the hot-log MCU voltages and expects ratios 0.12488603/0.42405795 and 82.0304/31.3780 C.
+  `StockRatio.* + SensorInit.*` (34 tests) and the standard m74_9 three-stage build pass. No physical
+  ECU measurement has been performed after this fix.
+- Do not reintroduce live BatteryVoltage as thermistor supply: a previous attempt mixed 20 Hz VBATT
+  filtering with 2 Hz thermistor filtering and produced temperature spikes during battery transients.
 
 ## m74_9 / CAN dump tool for the stock ECU (can_dump.sh, 2026-08-29)
 
