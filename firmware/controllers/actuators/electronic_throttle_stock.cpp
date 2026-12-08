@@ -50,7 +50,7 @@ float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t
 	float prevB = m_targetB;
 	float prevA = m_targetA;
 
-	// Coarse stage B: per-cycle step; fine (0.125%) toward the stop, coarse (2.5%) otherwise.
+	// Coarse stage B: per-cycle step; fine (0.25%) toward the stop, coarse (5.0%) otherwise.
 	float stepUpper = (prevB >= threshOpen)   ? stepFine : stepCoarse;
 	float stepLower = (prevB <= threshClosed) ? stepFine : stepCoarse;
 	float candB = clampF(prevB - stepLower, rawTarget, prevB + stepUpper);
@@ -59,9 +59,9 @@ float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t
 	float B = cross ? clampF(threshClosed - stepFine, candB, threshOpen + stepFine) : candB;
 
 	// Fine stage A: velocity-matched step min(0x149, C). C = max(3, |Δraw|/2 + 3) counts
-	// = |Δ%|/2 + 0.01171875 % (floor 0.01171875 %).
+	// = |Δ%|/2 + 0.0234375 % (floor 0.0234375 %) at 128 counts/%.
 	float deltaRaw = fabsf(rawTarget - m_prevRawTarget);
-	float C = maxF(0.01171875f, deltaRaw * 0.5f + 0.01171875f);
+	float C = maxF(3.0f / 128.0f, deltaRaw * 0.5f + 3.0f / 128.0f);
 	float stepAUpper = minF((prevA >= threshOpen) ? stepFine : stepCoarse, C);
 	float stepALower = minF((prevA <= threshClosed) ? stepFine : stepCoarse, C);
 	float A = clampF(prevA - stepALower, B, prevA + stepAUpper);
@@ -87,7 +87,7 @@ float EtbStockRegulator::getOutput(percent_t target, percent_t actual, percent_t
 	// Stock I2 deadband reset (FUN_08021920 @ 0x08021BF2..0x08021C12): when the coarse
 	// target B sweeps across the reference consensus r within one cycle (r between the
 	// one-cycle-delayed ref2 and B) AND the per-cycle step |B - ref2| exceeds 0x25 =
-	// 0.14453125 % (editable as config->etbStockI2Deadband), zero the I2 accumulator.
+	// 37/128 = 0.2890625 % (editable as config->etbStockI2Deadband), zero the I2 accumulator.
 	// This is anti-windup for target steps; it runs after the symmetric clamp (0x140),
 	// exactly as in stock.
 	float bStep = fabsf(B - m_ref2);
@@ -167,31 +167,31 @@ void EtbStockRegulator::reset(const char*) {
 
 void setDefaultEtbStockParameters() {
 	const float pBins[12] = {
-		-3.5625f, -1.5625f, -0.8125f, -0.5625f, -0.3125f, -0.0625f,
-		0.0625f, 0.3125f, 0.5625f, 0.8125f, 1.5625f, 3.5625f
+		-7.125f, -3.125f, -1.625f, -1.125f, -0.625f, -0.125f,
+		0.125f, 0.625f, 1.125f, 1.625f, 3.125f, 7.125f
 	};
-	// Stock P (0x141) has a true deadband at |Δe| ≤ 0.0625% (data 0.0).
+	// Stock P (0x141) has a true deadband at |Δe| ≤ 0.125% (data 0.0).
 	const float pValues[12] = {
 		0.546875f, 0.421875f, 0.265625f, 0.15625f, 0.0625f, 0.0f,
 		0.0f, -0.0625f, -0.15625f, -0.265625f, -0.421875f, -0.546875f
 	};
 
 	const float iBins[16] = {
-		-4.75f, -3.75f, -2.375f, -1.5f, -0.875f, -0.375f, -0.125f, 0.0f,
-		0.125f, 0.375f, 0.875f, 1.875f, 3.625f, 6.0f, 10.875f, 19.875f
+		-9.5f, -7.5f, -4.75f, -3.0f, -1.75f, -0.75f, -0.25f, 0.0f,
+		0.25f, 0.75f, 1.75f, 3.75f, 7.25f, 12.0f, 21.75f, 39.75f
 	};
 	const float iValues[16] = {
 		0.375f, 0.359375f, 0.3125f, 0.296875f, 0.28125f, 0.265625f, 0.1875f, -0.03125f,
 		-0.15625f, -0.3125f, -0.296875f, -0.328125f, -0.328125f, -0.34375f, -0.359375f, -0.359375f
 	};
 
-	const float ff1Bins[10] = { -10.0f, -7.5f, -5.0f, -2.5f, -1.25f, 1.25f, 2.5f, 5.0f, 7.5f, 10.0f };
+	const float ff1Bins[10] = { -20.0f, -15.0f, -10.0f, -5.0f, -2.5f, 2.5f, 5.0f, 10.0f, 15.0f, 20.0f };
 	const float ff1Values[10] = {
 		1.015625f, 0.5859375f, 0.46875f, 0.234375f, 0.1171875f,
 		-0.1171875f, -0.234375f, -0.46875f, -0.5859375f, -0.9375f
 	};
 
-	const float ff2Bins[4] = { -1.0f, -0.0625f, 0.0625f, 1.0f };
+	const float ff2Bins[4] = { -2.0f, -0.125f, 0.125f, 2.0f };
 	const float ff2Values[4] = { 0.15625f, 0.0234375f, -0.0234375f, -0.15625f };
 
 	const float ffScaleNeg[16] = {
@@ -204,8 +204,8 @@ void setDefaultEtbStockParameters() {
 	};
 
 	const float i2Bins[12] = {
-		-3.0f, -2.0f, -1.0f, -0.4375f, -0.125f, -0.0625f,
-		0.0625f, 0.125f, 0.4375f, 1.0f, 2.0f, 3.0f
+		-6.0f, -4.0f, -2.0f, -0.875f, -0.25f, -0.125f,
+		0.125f, 0.25f, 0.875f, 2.0f, 4.0f, 6.0f
 	};
 	const float i2Values[12] = {
 		0.000488f, 0.002686f, 0.002686f, 0.003174f, 0.001343f, 0.000610f,
@@ -213,8 +213,8 @@ void setDefaultEtbStockParameters() {
 	};
 
 	const float i2ClampBins[12] = {
-		-1.5f, -1.0f, -0.5f, -0.25f, -0.125f, -0.0625f,
-		0.0625f, 0.125f, 0.25f, 0.5f, 1.0f, 1.5f
+		-3.0f, -2.0f, -1.0f, -0.5f, -0.25f, -0.125f,
+		0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 3.0f
 	};
 	const float i2ClampValues[12] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
 
@@ -252,8 +252,8 @@ void setDefaultEtbStockParameters() {
 	copyArray(config->etbStockI2ClampValues, i2ClampValues);
 	config->etbStockI2LimitMin = -0.3125f;
 	config->etbStockI2LimitMax = 0.3125f;
-	// Stock I2 deadband reset threshold: 0x25 = 37 raw counts = 0.14453125 %.
-	config->etbStockI2Deadband = 37.0f / 256.0f;
+	// Stock I2 deadband reset threshold: 0x25 = 37 raw counts = 0.2890625 %.
+	config->etbStockI2Deadband = 37.0f / 128.0f;
 
 	copyArray(config->etbStockDBins, i2Bins);
 	copyArray(config->etbStockDValues, dValues);
@@ -265,8 +265,8 @@ void setDefaultEtbStockParameters() {
 	config->etbStockDutyMax = 1.25f;
 	config->etbStockDutyMin = 0.046875f;
 
-	config->etbStockSlewStepCoarse   = 2.5f;
-	config->etbStockSlewStepFine     = 0.125f;
-	config->etbStockSlewClosedThresh = 2.0f;
-	config->etbStockSlewOpenThresh   = 45.0f;
+	config->etbStockSlewStepCoarse   = 5.0f;
+	config->etbStockSlewStepFine     = 0.25f;
+	config->etbStockSlewClosedThresh = 4.0f;
+	config->etbStockSlewOpenThresh   = 90.0f;
 }

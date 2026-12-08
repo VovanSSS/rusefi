@@ -2107,7 +2107,7 @@ float[TMF_RATIO_SIZE x TMF_SIZE] tmfTable;;"", 1, 0, 0, 255, 2
 
 		float[ETB_STOCK_P_CURVE_SIZE] etbStockPBins;stock ETB P-curve bins;"%", 1, 0, -20, 20, 2
 		float[ETB_STOCK_P_CURVE_SIZE] etbStockPValues;stock ETB P-curve values;"", 1, 0, -2, 2, 4
-		float[ETB_STOCK_I_CURVE_SIZE] etbStockIBins;stock ETB I-curve bins;"%", 1, 0, -20, 20, 2
+		float[ETB_STOCK_I_CURVE_SIZE] etbStockIBins;stock ETB I-curve bins;"%", 1, 0, -40, 40, 2
 		float[ETB_STOCK_I_CURVE_SIZE] etbStockIValues;stock ETB I-curve values;"", 1, 0, -2, 2, 4
 		float etbStockIFilterGain;stock ETB I-curve filter gain;"", 1, 0, 0, 1, 3
 		float[ETB_STOCK_FF1_CURVE_SIZE] etbStockFf1Bins;stock ETB feed-forward 1 bins;"%", 1, 0, -20, 20, 2
@@ -2116,16 +2116,16 @@ float[TMF_RATIO_SIZE x TMF_SIZE] tmfTable;;"", 1, 0, 0, 255, 2
 		float[ETB_STOCK_FF2_CURVE_SIZE] etbStockFf2Values;stock ETB feed-forward 2 values;"", 1, 0, -1, 1, 4
 		float[ETB_STOCK_I_CURVE_SIZE] etbStockFfScaleNeg;stock ETB feed-forward negative scale;"", 1, 0, 0, 2, 4
 		float[ETB_STOCK_I_CURVE_SIZE] etbStockFfScalePos;stock ETB feed-forward positive scale;"", 1, 0, 0, 2, 4
-		float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2Bins;stock ETB I2-curve bins;"%", 1, 0, -5, 5, 3
+		float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2Bins;stock ETB I2-curve bins;"%", 1, 0, -6, 6, 3
 		float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2Values;stock ETB I2-curve values;"", 1, 0, -0.1, 0.1, 5
-		float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2ClampBins;stock ETB I2 clamp-curve bins;"%", 1, 0, -5, 5, 3
+		float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2ClampBins;stock ETB I2 clamp-curve bins;"%", 1, 0, -6, 6, 3
 		float[ETB_STOCK_I2_CURVE_SIZE] etbStockI2ClampValues;stock ETB I2 clamp-curve values;"", 1, 0, 0, 2, 4
 		float etbStockI2LimitMin;stock ETB I2 lower limit;"", 1, 0, -1, 0, 4
 		float etbStockI2LimitMax;stock ETB I2 upper limit;"", 1, 0, 0, 1, 4
 		float etbStockI2Deadband;stock ETB I2 deadband reset threshold;"%", 1, 0, 0, 1, 4
-		float[ETB_STOCK_I2_CURVE_SIZE] etbStockDBins;stock ETB D-curve bins;"%", 1, 0, -5, 5, 3
+		float[ETB_STOCK_I2_CURVE_SIZE] etbStockDBins;stock ETB D-curve bins;"%", 1, 0, -6, 6, 3
 		float[ETB_STOCK_I2_CURVE_SIZE] etbStockDValues;stock ETB D-curve values;"", 1, 0, -2, 2, 4
-		float[ETB_STOCK_I2_CURVE_SIZE] etbStockDScaleBins;stock ETB D-scale bins;"%", 1, 0, -5, 5, 3
+		float[ETB_STOCK_I2_CURVE_SIZE] etbStockDScaleBins;stock ETB D-scale bins;"%", 1, 0, -6, 6, 3
 		float[ETB_STOCK_I2_CURVE_SIZE] etbStockDScaleValues;stock ETB D-scale values;"", 1, 0, 0, 2, 4
 		float[ETB_STOCK_UBAT_GAIN_CURVE_SIZE] etbStockUbatGainBins;stock ETB battery-voltage gain bins;"V", 1, 0, 5, 20, 2
 		float[ETB_STOCK_UBAT_GAIN_CURVE_SIZE] etbStockUbatGainValues;stock ETB battery-voltage gain values;"", 1, 0, 0.5, 1.5, 4

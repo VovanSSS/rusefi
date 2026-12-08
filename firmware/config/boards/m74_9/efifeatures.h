@@ -27,6 +27,12 @@
 
 #include "../../stm32f4ems/efifeatures.h"
 
+// [tag:m749_etb_cadence] OEM fills both TPS rings at 1 kHz and updates the stock
+// position controller at 200 Hz. Keep every other DC controller at the usual 500 Hz.
+#define ETB_LOOP_FREQUENCY 1000
+#define ETB_STOCK_CONTROL_DIVIDER 5
+#define ETB_CLASSIC_CONTROL_DIVIDER 2
+
 /* This board has no USB wired out */
 #undef EFI_USB_SERIAL
 #define EFI_USB_SERIAL              FALSE

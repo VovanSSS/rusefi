@@ -837,6 +837,49 @@ TEST(etb, closedLoopPid) {
 	EXPECT_FLOAT_EQ(etb.getClosedLoop(50, 30).value_or(-1), 75);
 }
 
+TEST(etb, classicControlDividerPreserves500HzOn1kHzTick) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+
+	Sensor::setMockValue(SensorType::Tps1, 10.0f, true);
+	Sensor::setMockValue(SensorType::Tps1Primary, 10.0f);
+	Sensor::setMockValue(SensorType::AcceleratorPedal, 50.0f, true);
+
+	StrictMock<MockVp3d> pedalMap;
+	EXPECT_CALL(pedalMap, getValue(_, _)).Times(2)
+		.WillRepeatedly([](float, float pedal) { return pedal; });
+	StrictMock<MockMotor> motor;
+	EXPECT_CALL(motor, enable()).Times(2);
+	EXPECT_CALL(motor, set(_)).Times(2);
+
+	EtbController etb{1, 2};
+	ASSERT_TRUE(etb.init(DC_Throttle1, &motor, &engineConfiguration->etb, &pedalMap));
+
+	for (int i = 0; i < 4; i++) {
+		etb.update();
+	}
+}
+
+TEST(etb, stockSelectionDoesNotSlowAutotune) {
+	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
+	config->etbUseStockRegulator = true;
+	engine->etbAutoTune = true;
+
+	Sensor::setMockValue(SensorType::Tps1, 50.0f, true);
+	Sensor::setMockValue(SensorType::Tps1Primary, 50.0f);
+	Sensor::setMockValue(SensorType::AcceleratorPedal, 0.0f, true);
+
+	StrictMock<MockMotor> motor;
+	EXPECT_CALL(motor, enable()).Times(2);
+	EXPECT_CALL(motor, set(_)).Times(2);
+
+	EtbController etb{5, 2};
+	ASSERT_TRUE(etb.init(DC_Throttle1, &motor, &engineConfiguration->etb, nullptr));
+
+	for (int i = 0; i < 4; i++) {
+		etb.update();
+	}
+}
+
 TEST(etb, jamDetection) {
 	EngineTestHelper eth(engine_type_e::TEST_ENGINE);
 

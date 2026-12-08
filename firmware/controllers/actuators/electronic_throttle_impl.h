@@ -17,17 +17,29 @@
 #include "electronic_throttle_generated.h"
 #include "tunerstudio_calibration_channel.h"
 
-/**
- * Hard code ETB update speed.
- * Since this is a safety critical system with no real reason for a user to ever need to change the update rate,
- * it's locked to 500hz, along with the ADC.
- * https://en.wikipedia.org/wiki/Nyquist%E2%80%93Shannon_sampling_theorem
- */
+// Default DC update rate. Boards with a faster sampling task preserve the classic
+// control rate with ETB_CLASSIC_CONTROL_DIVIDER.
+#ifndef ETB_LOOP_FREQUENCY
 #define ETB_LOOP_FREQUENCY 500
+#endif
+#ifndef ETB_STOCK_CONTROL_DIVIDER
+#define ETB_STOCK_CONTROL_DIVIDER 1
+#endif
+#ifndef ETB_CLASSIC_CONTROL_DIVIDER
+#define ETB_CLASSIC_CONTROL_DIVIDER 1
+#endif
 #define DEFAULT_ETB_PWM_FREQUENCY 800
 
 class EtbController : public IEtbController, public electronic_throttle_s {
 public:
+	explicit EtbController(
+		uint8_t stockControlDivider = ETB_STOCK_CONTROL_DIVIDER,
+		uint8_t classicControlDivider = ETB_CLASSIC_CONTROL_DIVIDER)
+		: m_stockControlDivider(stockControlDivider ? stockControlDivider : 1)
+		, m_classicControlDivider(classicControlDivider ? classicControlDivider : 1) {
+		resetUpdateCadence();
+	}
+
 	bool init(dc_function_e function, DcMotor *motor, pid_s *pidParameters, const ValueProvider3D* pedalMap) override;
 	void setIdlePosition(percent_t pos) override;
 	void setWastegatePosition(percent_t pos) override;
@@ -99,6 +111,20 @@ private:
 	Pid m_pid;
 	EtbStockRegulator m_stockRegulator;
 	bool m_shouldResetPid = false;
+
+	const uint8_t m_stockControlDivider;
+	const uint8_t m_classicControlDivider;
+	uint8_t m_stockUpdatesUntilControl = 1;
+	uint8_t m_classicUpdatesUntilControl = 1;
+	percent_t m_stockActual = 0;
+	percent_t m_stockReference = 0;
+	bool m_stockPositionValid = false;
+
+	void resetPid();
+	void resetUpdateCadence();
+	void sampleStockPosition();
+	bool useStockRegulator() const;
+	static bool advanceUpdateDivider(uint8_t divider, uint8_t& updatesUntilControl);
 
 	ErrorAccumulator m_targetErrorAccumulator;
 

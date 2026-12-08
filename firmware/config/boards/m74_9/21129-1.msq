@@ -1161,32 +1161,32 @@
         <constant name="EtbSentInput">"None"</constant>
         <constant digits="1" name="etbSplit" units="%">5.0</constant>
         <constant cols="1" digits="3" name="etbStockDBins" rows="12" units="%">
-         -3.0
+         -6.0
+         -4.0
          -2.0
-         -1.0
-         -0.437
+         -0.875
+         -0.25
          -0.125
-         -0.062
-         0.063
          0.125
-         0.438
-         1.0
+         0.25
+         0.875
          2.0
-         3.0
+         4.0
+         6.0
 </constant>
         <constant cols="1" digits="3" name="etbStockDScaleBins" rows="12" units="%">
-         -1.5
+         -3.0
+         -2.0
          -1.0
          -0.5
          -0.25
          -0.125
-         -0.062
-         0.063
          0.125
          0.25
          0.5
          1.0
-         1.5
+         2.0
+         3.0
 </constant>
         <constant cols="1" digits="4" name="etbStockDScaleValues" rows="12" units="">
          0.5
@@ -1219,16 +1219,16 @@
          0.0
 </constant>
         <constant cols="1" digits="2" name="etbStockFf1Bins" rows="10" units="%">
+         -20.0
+         -15.0
          -10.0
-         -7.5
          -5.0
          -2.5
-         -1.25
-         1.25
          2.5
          5.0
-         7.5
          10.0
+         15.0
+         20.0
 </constant>
         <constant cols="1" digits="4" name="etbStockFf1Values" rows="10" units="">
          1.0156
@@ -1243,10 +1243,10 @@
          -0.9375
 </constant>
         <constant cols="1" digits="2" name="etbStockFf2Bins" rows="4" units="%">
-         -1.0
-         -0.06
-         0.06
-         1.0
+         -2.0
+         -0.13
+         0.13
+         2.0
 </constant>
         <constant cols="1" digits="4" name="etbStockFf2Values" rows="4" units="">
          0.1563
@@ -1291,32 +1291,32 @@
          0.8001
 </constant>
         <constant cols="1" digits="3" name="etbStockI2Bins" rows="12" units="%">
-         -3.0
+         -6.0
+         -4.0
          -2.0
-         -1.0
-         -0.437
+         -0.875
+         -0.25
          -0.125
-         -0.062
-         0.063
          0.125
-         0.438
-         1.0
+         0.25
+         0.875
          2.0
-         3.0
+         4.0
+         6.0
 </constant>
         <constant cols="1" digits="3" name="etbStockI2ClampBins" rows="12" units="%">
-         -1.5
+         -3.0
+         -2.0
          -1.0
          -0.5
          -0.25
          -0.125
-         -0.062
-         0.063
          0.125
          0.25
          0.5
          1.0
-         1.5
+         2.0
+         3.0
 </constant>
         <constant cols="1" digits="4" name="etbStockI2ClampValues" rows="12" units="">
          1.0
@@ -1332,7 +1332,7 @@
          1.0
          1.0
 </constant>
-        <constant digits="4" name="etbStockI2Deadband" units="%">0.1445</constant>
+        <constant digits="4" name="etbStockI2Deadband" units="%">0.2891</constant>
         <constant digits="4" name="etbStockI2LimitMax" units="">0.3125</constant>
         <constant digits="4" name="etbStockI2LimitMin" units="">-0.3125</constant>
         <constant cols="1" digits="5" name="etbStockI2Values" rows="12" units="">
@@ -1350,22 +1350,22 @@
          -4.9E-4
 </constant>
         <constant cols="1" digits="2" name="etbStockIBins" rows="16" units="%">
+         -9.5
+         -7.5
          -4.75
-         -3.75
-         -2.37
-         -1.5
-         -0.87
-         -0.37
-         -0.12
+         -3.0
+         -1.75
+         -0.75
+         -0.25
          0.0
-         0.13
-         0.38
-         0.88
-         1.88
-         3.63
-         6.0
-         10.88
-         19.88
+         0.25
+         0.75
+         1.75
+         3.75
+         7.25
+         12.0
+         21.75
+         39.75
 </constant>
         <constant digits="3" name="etbStockIFilterGain" units="">0.0</constant>
         <constant cols="1" digits="4" name="etbStockIValues" rows="16" units="">
@@ -1387,18 +1387,18 @@
          -0.3594
 </constant>
         <constant cols="1" digits="2" name="etbStockPBins" rows="12" units="%">
-         -3.56
-         -1.56
-         -0.81
-         -0.56
-         -0.31
-         -0.06
-         0.06
-         0.31
-         0.56
-         0.81
-         1.56
-         3.56
+         -7.13
+         -3.13
+         -1.63
+         -1.13
+         -0.63
+         -0.13
+         0.13
+         0.63
+         1.13
+         1.63
+         3.13
+         7.13
 </constant>
         <constant cols="1" digits="4" name="etbStockPValues" rows="12" units="">
          0.5469
@@ -1414,10 +1414,10 @@
          -0.4219
          -0.5469
 </constant>
-        <constant digits="3" name="etbStockSlewClosedThresh" units="%">2.0</constant>
-        <constant digits="3" name="etbStockSlewOpenThresh" units="%">45.0</constant>
-        <constant digits="3" name="etbStockSlewStepCoarse" units="%">2.5</constant>
-        <constant digits="4" name="etbStockSlewStepFine" units="%">0.125</constant>
+        <constant digits="3" name="etbStockSlewClosedThresh" units="%">4.0</constant>
+        <constant digits="3" name="etbStockSlewOpenThresh" units="%">90.0</constant>
+        <constant digits="3" name="etbStockSlewStepCoarse" units="%">5.0</constant>
+        <constant digits="4" name="etbStockSlewStepFine" units="%">0.25</constant>
         <constant cols="1" digits="2" name="etbStockUbatGainBins" rows="14" units="V">
          5.99
          6.99
@@ -6011,8 +6011,8 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261125" nPages="1" signature="rusEFI m74_9-clt-iat-stock-table.2026.12.07.m74_9.1595506854" version="5.0"/>
-    <bibliography author="rusEFI 20261125" writeDate="date"/>
+    <versionInfo firmwareInfo="20261208" nPages="1" signature="rusEFI m74_9-clt-iat-stock-table.2026.12.08.m74_9.3084193799" version="5.0"/>
+    <bibliography author="rusEFI 20261208" writeDate="date"/>
     <settings/>
     <userComments/>
 </msq>

@@ -42,7 +42,7 @@ Rates are centralized in `firmware/controllers/core/main_loop.h`:
 |------|------|--------|--------|
 | `MAIN_LOOP_RATE` | 1000 Hz | 1 ms | `MainLoop` thread tick |
 | `ADC_UPDATE_RATE` | 500 Hz | 2 ms | slow ADC + sensor subscriber updates (board-overridable) |
-| `ETB_UPDATE_RATE` | 500 Hz | 2 ms | electronic throttle (still on its own `DcThread` today) |
+| `ETB_LOOP_FREQUENCY` | 500 Hz default; 1000 Hz on m74_9 | 2 ms default; 1 ms on m74_9 | electronic throttle `DcThread`; stock control is divided to 200 Hz on m74_9 |
 | `FAST_CALLBACK_RATE` | 200 Hz | 5 ms (`FAST_CALLBACK_PERIOD_MS`) | `Engine::periodicFastCallback()` |
 | `SLOW_CALLBACK_RATE` | 20 Hz | 50 ms (`SLOW_CALLBACK_PERIOD_MS`) | `Engine::periodicSlowCallback()` |
 
@@ -78,12 +78,14 @@ Prod entry is `doPeriodicSlowCallback()` (`engine_controller.cpp`): start/stop b
 | What | Rate | Where |
 |------|------|-------|
 | Fast ADC (knock/MAP sampling trigger) | 10 kHz GPT | `adc_inputs.h` (`GPT_FREQ_FAST/GPT_PERIOD_FAST`), `adc_onchip_fast.cpp` |
-| ETB `DcThread` | 500 Hz | `electronic_throttle_impl.h` (`ETB_LOOP_FREQUENCY`), PRIO_ETB |
+| ETB `DcThread` | 500 Hz default; 1 kHz on m74_9 | `electronic_throttle_impl.h` (`ETB_LOOP_FREQUENCY`), PRIO_ETB |
 | CAN TX thread | 200 Hz | `can.h` (`CAN_CYCLE_FREQ`) |
 | Lua tick | 200 Hz default (`luaTickPeriodUs = 5 ms`, configurable) | `lua.cpp`, lowest priority |
 | MIL / malfunction indicator | 100 Hz | `malfunction_indicator.cpp` |
 | Accelerometer SPI poll | 50 Hz | `accelerometer.cpp` |
 | Blinking LEDs, TS serial poll | 20 Hz / 10 ms sleeps | `engine_controller.cpp`, `tunerstudio.cpp` |
+
+On m74_9, the stock ETB position rings advance on every 1 kHz `DcThread` tick, while stock control and motor writes run every fifth tick (200 Hz) with held duty between updates. Classic PID and autotune use every second tick and remain at 500 Hz. The 1 kHz samples are repeated reads of the latest sensor values; the ADC acquisition rate is unchanged.
 
 Thread priorities live in `firmware/controllers/thread_priority.h`.
 

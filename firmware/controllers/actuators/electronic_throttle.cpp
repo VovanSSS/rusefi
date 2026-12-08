@@ -167,6 +167,49 @@ PUBLIC_API_WEAK bool isBoardAllowingLackOfPps() {
   return false;
 }
 
+void EtbController::resetUpdateCadence() {
+	m_stockUpdatesUntilControl = m_stockControlDivider;
+	m_classicUpdatesUntilControl = m_classicControlDivider;
+}
+
+bool EtbController::advanceUpdateDivider(uint8_t divider, uint8_t& updatesUntilControl) {
+	if (updatesUntilControl > 1) {
+		updatesUntilControl--;
+		return false;
+	}
+
+	updatesUntilControl = divider;
+	return true;
+}
+
+bool EtbController::useStockRegulator() const {
+#if EFI_UNIT_TEST
+	if (!config) {
+		return false;
+	}
+#endif
+	return config->etbUseStockRegulator && isEtbMode();
+}
+
+void EtbController::sampleStockPosition() {
+	// This reproduces the ring cadence from the latest sensor values; it does not
+	// start or accelerate ADC conversions.
+	auto ch1 = Sensor::get(SensorType::Tps1Primary);
+	auto ch2 = Sensor::get(SensorType::Tps1Secondary);
+	m_stockPositionValid = ch1 && ch2;
+	if (m_stockPositionValid) {
+		m_stockRegulator.filterPosition(ch1.Value, ch2.Value, m_stockActual, m_stockReference);
+	}
+}
+
+void EtbController::resetPid() {
+	m_pid.reset();
+	m_stockRegulator.reset("etb pid reset");
+	m_stockPositionValid = false;
+	onTransitionEvent(TransitionEvent::EtbPidReset);
+	m_shouldResetPid = false;
+}
+
 bool EtbController::init(dc_function_e function, DcMotor *motor, pid_s *pidParameters, const ValueProvider3D* pedalProvider) {
 	state = (uint8_t)EtbState::InInit;
 	if (function == DC_None) {
@@ -198,6 +241,8 @@ bool EtbController::init(dc_function_e function, DcMotor *motor, pid_s *pidParam
 
 	m_pid.initPidClass(pidParameters);
 	m_stockRegulator.reset("init");
+	m_stockPositionValid = false;
+	resetUpdateCadence();
 
 #if !EFI_UNIT_TEST
 	if (isEtbMode()) {
@@ -210,8 +255,10 @@ bool EtbController::init(dc_function_e function, DcMotor *motor, pid_s *pidParam
 	}
 #endif
 
-	// Ignore 3% position error before complaining
-	m_targetErrorAccumulator.init(3.0f, etbPeriodSeconds);
+	// Ignore 3% position error before complaining. The accumulator runs only on
+	// control updates, not on the faster position-sampling ticks.
+	const uint8_t controlDivider = useStockRegulator() ? m_stockControlDivider : m_classicControlDivider;
+	m_targetErrorAccumulator.init(3.0f, etbPeriodSeconds * controlDivider);
 
 	state = (uint8_t)EtbState::SuccessfulInit;
 	return true;
@@ -225,6 +272,7 @@ void EtbController::reset(const char *reason) {
 	efiPrintf("ETB reset %s", reason);
 	m_shouldResetPid = true;
 	m_stockRegulator.reset(reason);
+	resetUpdateCadence();
 	etbTpsErrorCounter = 0;
 	etbPpsErrorCounter = 0;
 #if EFI_UNIT_TEST
@@ -412,7 +460,7 @@ percent_t EtbController2::getThrottleTrim(float rpm, percent_t targetPosition) c
 }
 
 expected<percent_t> EtbController::getOpenLoop(percent_t target) {
-	if (config->etbUseStockRegulator && isEtbMode()) { etbFeedForward = 0; return etbFeedForward; }
+	if (useStockRegulator()) { etbFeedForward = 0; return etbFeedForward; }
 
 	// Don't apply open loop for idle valve, only real ETB or wastegate
 	switch(m_function){
@@ -521,10 +569,7 @@ expected<percent_t> EtbController::getClosedLoopAutotune(percent_t target, perce
 
 expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t observation) {
 	if (m_shouldResetPid) {
-		m_pid.reset();
-		m_stockRegulator.reset("etb pid reset");
-		onTransitionEvent(TransitionEvent::EtbPidReset);
-		m_shouldResetPid = false;
+		resetPid();
 	}
 
 	if (m_isAutotune) {
@@ -537,12 +582,16 @@ expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t obs
 	} else {
 		checkJam(target, observation);
 
+		// The regulator flag is live-modifiable. Reinit updates the period without
+		// clearing the accumulated error when the selection changes without a burn.
+		const uint8_t controlDivider = useStockRegulator() ? m_stockControlDivider : m_classicControlDivider;
+		m_targetErrorAccumulator.init(3.0f, etbPeriodSeconds * controlDivider);
 		integralError = m_targetErrorAccumulator.accumulate(target - observation);
 
 		float dt = m_cycleTimer.getElapsedSecondsAndReset(getTimeNowNt());
 		m_lastPidDtMs = dt * 1000.0f;
 
-		if (config->etbUseStockRegulator && isEtbMode()) {
+		if (useStockRegulator()) {
 			// getOutput() returns duty already scaled (stock 1.0 -> 64% rusEFI duty), so the
 			// stock 125% overdrive maps to 80% duty. setOutput() then applies
 			// ETB_PERCENT_TO_DUTY (0.01f * x, clamped ±0.9), i.e. 0.01 * 80 = 0.8, which is
@@ -552,16 +601,10 @@ expected<percent_t> EtbController::getClosedLoop(percent_t target, percent_t obs
 			//   a (actual) = redundant consensus 0.5*(median5(ch1)+median5(ch2)), written by FUN_08021004;
 			//   r (reference/опора) = the same consensus but per-channel MA2 smoothing
 			//   (FUN_08020420/FUN_0808a5a4), so in stock actual != reference.
-			// The resolved Sensor::get(Tps1) consensus (`observation`) is the fallback when
-			// either redundant channel is unavailable.
-			percent_t actual = observation;
-			percent_t reference = observation;
-
-			auto ch1 = Sensor::get(SensorType::Tps1Primary);
-			auto ch2 = Sensor::get(SensorType::Tps1Secondary);
-			if (ch1 && ch2) {
-				m_stockRegulator.filterPosition(ch1.Value, ch2.Value, actual, reference);
-			}
+			// sampleStockPosition() advances both rings on every sampling tick. The resolved
+			// Sensor::get(Tps1) consensus is the fallback when either channel is unavailable.
+			const percent_t actual = m_stockPositionValid ? m_stockActual : observation;
+			const percent_t reference = m_stockPositionValid ? m_stockReference : observation;
 
 			float batteryV = Sensor::getOrZero(SensorType::BatteryVoltage);
 			return m_stockRegulator.getOutput(target, actual, reference, batteryV);
@@ -646,12 +689,6 @@ bool EtbController::checkStatus() {
 	}
 	// ETB-specific code belo. The whole mix-up between DC and ETB is shameful :(
 
-	// Only allow autotune with stopped engine, and on the first throttle
-	// Update local state about autotune
-	m_isAutotune = Sensor::getOrZero(SensorType::Rpm) == 0
-		&& engine->etbAutoTune
-		&& m_function == DC_Throttle1;
-
 	bool shouldCheckSensorFunction = engine->module<SensorChecker>()->analogSensorsShouldWork();
 
 	if (!m_isAutotune && shouldCheckSensorFunction) {
@@ -703,6 +740,27 @@ bool EtbController::checkStatus() {
 }
 
 void EtbController::update() {
+	// Autotune has its own controller and keeps the classic control cadence even
+	// when the stock position regulator is selected for normal operation.
+	m_isAutotune = Sensor::getOrZero(SensorType::Rpm) == 0
+		&& engine->etbAutoTune
+		&& m_function == DC_Throttle1;
+
+	if (m_shouldResetPid) {
+		resetPid();
+	}
+
+	if (useStockRegulator() && !m_isAutotune) {
+		// [tag:m749_etb_cadence] Only the position rings run at the fast sampling
+		// rate. Everything below, including motor writes, is held between control ticks.
+		sampleStockPosition();
+		if (!advanceUpdateDivider(m_stockControlDivider, m_stockUpdatesUntilControl)) {
+			return;
+		}
+	} else if (!advanceUpdateDivider(m_classicControlDivider, m_classicUpdatesUntilControl)) {
+		return;
+	}
+
 #if !EFI_UNIT_TEST
 	// If we didn't get initialized, fail fast
 	if (!m_motor) {

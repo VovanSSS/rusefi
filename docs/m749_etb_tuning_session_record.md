@@ -349,3 +349,97 @@ Ubat×64, I2-clamp/D-scale, P+FF/P+I). Всего **23/23 PASSED**.
 сборка `bash firmware/config/boards/m74_9/compile_m74_9.sh H2D=../misc/hex2dfu/hex2dfu.mac`
 (macOS-обход hex2dfu); при `static_assert(sizeof(page4_s)...)` — `cd firmware &&
 bash gen_config_board.sh config/boards/m74_9 m74_9`.
+
+
+## Сессия 6: точные OEM-оси, cadence 1 кГц/200 Гц и три MLG (2026-12-08)
+
+### 1. Исправление масштаба position/error-осей
+
+**Все position/error/Δ-оси OEM используют 128 counts/%: `0x3200 = 12800 = 100 %`,
+`% = raw/128`.** Прежний decode `25600 = 100 %`, `% = raw/256` был ошибкой вдвое.
+Доказательства:
+
+- table `0x1e5` @ `0x080656C8`: `6400=50 %`, `12160=95 %`, совпадает с
+  `docs/clb/Положение д.заслонки в режиме ускорения.clb`;
+- target clamps @ `0x08021536..3C` / `0x080215E8..F0`, actual @ `0x08021132` /
+  `0x080211B4`, consensus @ `0x0802135A..62` используют `0x3200` как 100 %.
+
+Соответственно FF1 имеет диапазон **±20 %**, FF2 — **±2 %**, а все P/I/I2/D/scale-оси
+в инженерных процентах вдвое больше значений из прежних таблиц. Slew — **5/0.25 % за
+цикл**, thresholds — **4/90 %**, band-edge window — `[3.75,90.25] %`. Минимум
+`C=3/128=0.0234375 %`; I2-reset threshold `37/128=0.2890625 %`. Делитель 12800 в
+PWM-duty Q13 не является position axis и не изменился.
+
+Исправлены defaults/MSQ, raw-OEM tests и current-state документация. Точные tests
+фиксируют сырые OEM axes, а не только арифметику DATA.
+
+### 2. Частоты OEM и rusEFI
+
+Прежняя гипотеза «position loop ≈20–50 Гц» **опровергнута**: OEM position control —
+**200 Гц / 5 мс**, TPS rings — **1 кГц / 1 мс**. Доказательства: divider 5 @
+`0x080706E4`, вызов control из task 9 @ `0x08028814`, вызов `FUN_08021400` для обоих
+rings @ `0x0802784C`.
+
+На m74_9 `DcThread` теперь работает на 1 кГц: stock divider 5 даёт 200 Гц control/motor
+writes с held state/duty между ними; classic/autotune divider 2 сохраняет 500 Гц; другие
+платы не изменены. Быстрые samples — **повторные чтения последних sensor values**, а не
+ускоренный ADC. Предварительный low-pass 200 Гц и независимый ADC source 500 Гц остаются
+отличиями. MA-2 reference реализован, но полный OEM writer-xref всё ещё не доказан.
+
+### 3. Три MLG от 2026-12-08
+
+**11:43:49, gain=0, idle.** Target 3.8 %, actual span **0.048 %**, RMS error
+**0.0116 %**, `I=0`, `I2≈0.257`. Движение стабильное.
+
+**11:44:10, gain=0.6, idle.** Actual span **10.249 %**, duty **−80…+69.488 %**,
+I span **0.709**, I2 почти постоянен **0.305…0.311**. FFT декимированного MLG даёт
+**2.415 Гц**; это не доказанная механическая частота: MLG sampling ≈4.7 Гц против
+ETB ≈500 Гц в старых логах не позволяет напрямую отождествить пик с механикой.
+
+**11:44:32, gain=0, плавная педаль.** Циклы actual: **5.010 %** при target 25.4 % и
+**4.639 %** при target 41.3 %. `I=0`; I2 задаёт offset, а FF/P — основную oscillation.
+`dutyMin=±3 %` сработал только **21/329** раз около нуля, то есть не является основным
+источником размаха.
+
+Формула `duty = −64·UbatGain·(P+I+I2+D+FF)` реконструирует лог с максимальной ошибкой
+**<0.016 percentage point**. `IFilterGain=0` замораживает основной I, но в обоих свежих
+gain=0 логах I строго равен нулю; I2 при этом продолжает работать.
+
+### 4. Split: что подтверждено и что опровергнуто
+
+Fit по плавной педали:
+
+```
+tps1Split = −0.49344 − 0.022777·target,  R² = 0.9749
+```
+
+При WOT: target **95.13 %**, actual **92.86 %**, split **−2.60 %**, secondary
+**94.71 %**. Split влияет на средний недоезд consensus, но **не объясняет размах**.
+Прежняя регрессия `error ≈ split/2` **не подтвердилась**: `R²=0.018`.
+
+`actual` и `reference` различаются из-за median-5/MA-2 фильтров. Сам steady split без
+динамической составляющей не создаёт oscillation/error; фильтры и consensus определяют,
+как split попадает в разные члены регулятора.
+
+### 5. Проверки и исправление прежних выводов
+
+- `EtbStockRegulator`: **30/30**; все ETB filters: **80/80**; полная m74_9 сборка успешна.
+- Отдельный regression-тест live stock→classic→stock подтверждает актуальный период
+  diagnostic `ErrorAccumulator` без сброса накопленного значения: `0.07 → 0.098 → 0.168`.
+- Closed-loop characterization после axis fix: amp при gain **0.6 = 1.535320282 %**,
+  **0.1 = 0.752864838 %**, **0 = 0.482146263 %**. Это результат искусственной модели,
+  **не hardware proof**. Он заменяет прежние model numbers `1.51/0.30/0.09 %` из
+  Сессии 5 и не измеряет физическую заслонку.
+- Выводы о неверном I-filter decode не подтвердились; основные новые расхождения были
+  в **axis scale** и **cadence**, а не в DATA Q13.
+- Искусственный I2 position-error deadband **не нужен**: он намеренно оставлял бы остаток
+  и противоречит цели доезжать до target. Существующий `etbStockI2Deadband` — это
+  **target-crossing reset**, не position tolerance.
+
+### 6. Открытые следующие факторы
+
+1. `etbFreq=800 Гц` против OEM **3753.75 Гц** (`30 MHz/(6·1332)`).
+2. Дополнительный low-pass 200 Гц и независимый ADC source 500 Гц.
+3. Полный writer-xref для MA-2 reference.
+4. Reset rings zero-init против возможного OEM prefill — кандидат на startup issue.
+5. Повторный hardware MLG после текущего axis/cadence baseline.

@@ -259,10 +259,11 @@ The normal [fast callback](scheduling_system.md) runs at 200 Hz (5 ms):
    recomputes the boundaries and updates the hard-cut latch and permissions.
 4. Trigger-driven injection and spark paths consume those permissions.
 
-The ETB controller normally updates separately at 500 Hz (2 ms). Its position
-response and the engine's RPM response are separate from the requested target.
-These are sampled control paths, not a guarantee that measured RPM can never
-overshoot a configured threshold.
+The ETB `DcThread` normally runs at 500 Hz (2 ms). On m74_9 it runs at 1 kHz;
+stock position control and motor writes are divided to 200 Hz (5 ms), while classic
+PID/autotune remain at 500 Hz. The position response and the engine's RPM response
+are separate from the requested target. These are sampled control paths, not a
+guarantee that measured RPM can never overshoot a configured threshold.
 
 Fuel limiting returns from `handleFuel()` before scheduling new injection
 events. Spark limiting prevents new dwell starts and disables multispark for

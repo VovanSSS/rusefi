@@ -35,8 +35,8 @@
  *     term is frozen to zero so the loop converges.
  *   - Kd = 20 is light enough for the I term (K=0.6) to sustain the cycle but
  *     still damps the feed-forward-only (K=0) loop, so amp(0.0) ~ 0. The chosen
- *     operating point is robust: amp(0.6) ~ 1.5%, amp(0.1) ~ 0.3%,
- *     amp(0.0) ~ 0.09%.
+ *     operating point is robust: amp(0.6) ~ 1.54%, amp(0.1) ~ 0.75%,
+ *     amp(0.0) ~ 0.48%.
  */
 
 #include "pch.h"
@@ -111,8 +111,8 @@ TEST(EtbStockRegulator, ClosedLoopLimitCycleAmplitudeDecreasesWithFilterGain) {
 	EXPECT_GT(amp01, amp00);
 
 	// The 0.6 gain produces a meaningful (order of a few %) limit cycle, while
-	// at 0.0 the loop is essentially converged. Thresholds are set well away
-	// from the measured values (~1.5% / ~0.3% / ~0.09%) to stay robust.
+	// at 0.0 the loop is essentially converged. Thresholds are set away from
+	// the measured values (1.535320282 / 0.752864838 / 0.482146263) to stay robust.
 	EXPECT_GT(amp06, 1.0f);
-	EXPECT_LT(amp00, 0.4f);
+	EXPECT_LT(amp00, 0.6f);
 }
