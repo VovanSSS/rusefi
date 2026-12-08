@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <msq xmlns="http://www.msefi.com/:msq">
     <page/>
-    <page number="0" size="20436">
+    <page number="0" size="20716">
         <constant name="accelEnrichmentMode">"MS Adder"</constant>
         <constant name="accelerometerCsPin">"NONE"</constant>
         <constant name="accelerometerCsPinMode">"default"</constant>
@@ -655,44 +655,6 @@
         <constant digits="1" name="clt_tempC_1" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">-40.0</constant>
         <constant digits="1" name="clt_tempC_2" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">25.0</constant>
         <constant digits="1" name="clt_tempC_3" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">100.0</constant>
-        <constant cols="1" digits="6" name="cltStockRatioBins" rows="17" units="ratio">
-         0.041056
-         0.056696
-         0.072336
-         0.103617
-         0.134897
-         0.166178
-         0.228739
-         0.291300
-         0.416422
-         0.541544
-         0.666667
-         0.791789
-         0.854350
-         0.916911
-         0.948192
-         0.963832
-         0.979472
-</constant>
-        <constant cols="1" digits="2" name="cltStockTempValues" rows="17" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">
-         123.68
-         107.85
-         100.38
-         87.98
-         79.23
-         72.08
-         60.69
-         52.27
-         38.37
-         27.35
-         15.21
-         2.80
-         -5.88
-         -17.13
-         -26.70
-         -31.17
-         -41.52
-</constant>
         <constant cols="1" digits="2" name="cltBoostAdder" rows="5" units="">
          0.0
          0.0
@@ -854,6 +816,44 @@
          80
 </constant>
         <constant name="cltSensorPulldown">"no"</constant>
+        <constant cols="1" digits="6" name="cltStockRatioBins" rows="17" units="ratio">
+         0.041056
+         0.056696
+         0.072336
+         0.103617
+         0.134897
+         0.166178
+         0.228739
+         0.2913
+         0.416422
+         0.541544
+         0.666667
+         0.791789
+         0.85435
+         0.916911
+         0.948192
+         0.963832
+         0.979472
+</constant>
+        <constant cols="1" digits="2" name="cltStockTempValues" rows="17" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">
+         123.68
+         107.85
+         100.38
+         87.98
+         79.23
+         72.08
+         60.69
+         52.27
+         38.37
+         27.35
+         15.21
+         2.8
+         -5.88
+         -17.13
+         -26.7
+         -31.17
+         -41.52
+</constant>
         <constant name="clutchDownPin">"NONE"</constant>
         <constant name="clutchDownPinMode">"PULLUP"</constant>
         <constant name="clutchUpPin">"NONE"</constant>
@@ -2217,44 +2217,6 @@
         <constant digits="1" name="iat_tempC_1" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">-20.0</constant>
         <constant digits="1" name="iat_tempC_2" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">40.0</constant>
         <constant digits="1" name="iat_tempC_3" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">110.0</constant>
-        <constant cols="1" digits="6" name="iatStockRatioBins" rows="17" units="ratio">
-         0.043011
-         0.074291
-         0.105572
-         0.136852
-         0.168133
-         0.199413
-         0.230694
-         0.293255
-         0.355816
-         0.480938
-         0.606061
-         0.731183
-         0.793744
-         0.856305
-         0.887585
-         0.918866
-         0.950146
-</constant>
-        <constant cols="1" digits="2" name="iatStockTempValues" rows="17" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">
-         121.38
-         101.61
-         86.80
-         77.98
-         69.97
-         62.52
-         57.09
-         47.14
-         38.67
-         25.30
-         11.59
-         -1.29
-         -8.77
-         -17.83
-         -24.63
-         -31.05
-         -41.44
-</constant>
         <constant cols="1" digits="2" name="iatBoostAdder" rows="5" units="">
          0.0
          0.0
@@ -2320,6 +2282,44 @@
          110.0
 </constant>
         <constant name="iatSensorPulldown">"no"</constant>
+        <constant cols="1" digits="6" name="iatStockRatioBins" rows="17" units="ratio">
+         0.043011
+         0.074291
+         0.105572
+         0.136852
+         0.168133
+         0.199413
+         0.230694
+         0.293255
+         0.355816
+         0.480938
+         0.606061
+         0.731183
+         0.793744
+         0.856305
+         0.887585
+         0.918866
+         0.950146
+</constant>
+        <constant cols="1" digits="2" name="iatStockTempValues" rows="17" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">
+         121.38
+         101.61
+         86.8
+         77.98
+         69.97
+         62.52
+         57.09
+         47.14
+         38.67
+         25.3
+         11.59
+         -1.29
+         -8.77
+         -17.83
+         -24.63
+         -31.05
+         -41.44
+</constant>
         <constant digits="4" name="idle_antiwindupFreq" units="x">0.1</constant>
         <constant digits="4" name="idle_derivativeFilterLoss" units="x">0.0</constant>
         <constant digits="0" name="idle_solenoidFrequency" units="Hz">300</constant>
@@ -2330,8 +2330,8 @@
         <constant cols="1" digits="1" name="idleAdvance" rows="8" units="deg">
          8.0
          45.0
-         45.0
-         30.0
+         20.0
+         15.0
          10.0
          6.0
          19.0
@@ -2678,7 +2678,7 @@
          50
          60
 </constant>
-        <constant name="ignitionKeyDigitalPin">"280"</constant>
+        <constant name="ignitionKeyDigitalPin">"Ignition key"</constant>
         <constant name="ignitionKeyDigitalPinMode">"DEFAULT"</constant>
         <constant cols="1" digits="0" name="ignitionLoadBins" rows="16" units="{bitStringValue(ignLoadUnitLabels, ignLoadUnitIdx)}">
          20
@@ -3871,6 +3871,7 @@
          80
          100
 </constant>
+        <constant digits="0" name="primeFallbackTemperature" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">0</constant>
         <constant cols="1" digits="0" name="primeFlexBins" rows="4" units="%">
          0
          35
@@ -3894,7 +3895,6 @@
          10
 </constant>
         <constant digits="2" name="primingDelay" units="sec">0.5</constant>
-        <constant digits="0" name="primeFallbackTemperature" units="{bitStringValue(unitsLabels, useMetricOnInterface)}">0</constant>
         <constant digits="0" name="referenceMapForGenerator" units="{bitStringValue(pressureUnitsLabels, useMetricOnInterface)}">100</constant>
         <constant digits="0" name="referenceTorqueForGenerator" units="Nm">100</constant>
         <constant digits="0" name="referenceVeForGenerator" units="">75</constant>
@@ -5360,8 +5360,6 @@
         <constant name="useLambdaOnInterface">"AFR"</constant>
         <constant name="useLinearCltSensor">"no"</constant>
         <constant name="useLinearIatSensor">"no"</constant>
-        <constant name="useStockCltSensor">"no"</constant>
-        <constant name="useStockIatSensor">"no"</constant>
         <constant name="useMetricOnInterface">"Metric"</constant>
         <constant name="useNoiselessTriggerDecoder">"no"</constant>
         <constant name="useRawOutputToDriveIdleStepper">"no"</constant>
@@ -5373,10 +5371,12 @@
         <constant name="useSeparateVeForIdle">"disabled"</constant>
         <constant name="useSpiImu">"no"</constant>
         <constant name="useStepperIdle">"no"</constant>
+        <constant name="useStockCltSensor">"yes"</constant>
+        <constant name="useStockIatSensor">"yes"</constant>
         <constant name="useTLE8888_cranking_hack">"yes"</constant>
         <constant name="useTLE8888_stepper">"no"</constant>
         <constant name="useVssAsSecondWheelSpeed">"no"</constant>
-        <constant name="vbattAdcChannel">"INVALID"</constant>
+        <constant name="vbattAdcChannel">"+12v after main relay"</constant>
         <constant digits="2" name="vbattDividerCoeff" units="coef">8.02</constant>
         <constant cols="1" digits="1" name="veBlends1_blendBins" rows="8" units="">
          0.0
@@ -6011,8 +6011,8 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261206" nPages="1" signature="rusEFI m74_9-clt-iat-stock-table.2026.12.06.m74_9.3786885411" version="5.0"/>
-    <bibliography author="rusEFI 20261206" writeDate="date"/>
+    <versionInfo firmwareInfo="20261125" nPages="1" signature="rusEFI m74_9-clt-iat-stock-table.2026.12.07.m74_9.1595506854" version="5.0"/>
+    <bibliography author="rusEFI 20261125" writeDate="date"/>
     <settings/>
     <userComments/>
 </msq>
