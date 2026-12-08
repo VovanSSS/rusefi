@@ -2311,7 +2311,7 @@
          50
          60
 </constant>
-        <constant name="ignitionKeyDigitalPin">"280"</constant>
+        <constant name="ignitionKeyDigitalPin">"Ignition key"</constant>
         <constant name="ignitionKeyDigitalPinMode">"DEFAULT"</constant>
         <constant cols="1" digits="0" name="ignitionLoadBins" rows="16" units="{bitStringValue(ignLoadUnitLabels, ignLoadUnitIdx)}">
          20
@@ -5006,7 +5006,7 @@
         <constant name="useTLE8888_cranking_hack">"yes"</constant>
         <constant name="useTLE8888_stepper">"no"</constant>
         <constant name="useVssAsSecondWheelSpeed">"no"</constant>
-        <constant name="vbattAdcChannel">"INVALID"</constant>
+        <constant name="vbattAdcChannel">"+12v after main relay"</constant>
         <constant digits="2" name="vbattDividerCoeff" units="coef">8.02</constant>
         <constant cols="1" digits="1" name="veBlends1_blendBins" rows="8" units="">
          0.0
@@ -5641,8 +5641,8 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261103" nPages="1" signature="rusEFI maccan-tx-fix.2026.11.28.m74_9.2069896483" version="5.0"/>
-    <bibliography author="rusEFI 20261103" writeDate="date"/>
+    <versionInfo firmwareInfo="20261207" nPages="1" signature="rusEFI m74_9-clt-iat-stock-table.2026.12.07.m74_9.1595506854" version="5.0"/>
+    <bibliography author="rusEFI 20261207" writeDate="date"/>
     <settings/>
     <userComments/>
 </msq>
