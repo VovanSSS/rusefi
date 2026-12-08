@@ -1,5 +1,15 @@
 # Work Report
 
+## 2026-12-08 - m74_9 ETB OEM axes and control cadence
+
+fix(etb): match M74.9 OEM position axes and control cadence
+
+- Correct all stock position/error axes to 128 counts/% (`0x3200=12800=100%`): FF1 ±20%, FF2 ±2%, doubled P/I/I2/D axes, slew 5/0.25%, thresholds 4/90%, C floor 0.0234375%, and I2 target-crossing reset 0.2890625%. Update stock defaults/MSQs and exact raw-OEM regression tests; keep the separate Q13 duty divisor 12800 unchanged.
+- Run m74_9 `DcThread` at 1 kHz for median-5/MA2 samples, with stock control/motor writes every fifth tick (200 Hz) and classic/autotune every second tick (500 Hz). Other boards remain unchanged. Fast samples repeat the latest sensor values; they do not accelerate ADC acquisition.
+- Update current-state ETB/scheduling documentation and add the numerical three-log investigation to the tuning session record. No artificial I2 position-error deadband is introduced.
+- Recompute the diagnostic `ErrorAccumulator` period before each non-autotune accumulation, so live stock/classic toggles without reinit use the current divider without clearing the accumulated value. TDB characterization passed with stale results 0.07/0.14/0.21; after the fix the same stock→classic→stock sequence expects 0.07/0.098/0.168.
+- Validation: `./test.sh EtbStockRegulator` 30/30; all ETB filters 80/80; full m74_9 three-stage build and ZW-COVERAGE passed after all changes, including the live-toggle follow-up. Closed-loop artificial-model amplitudes after the axis fix are 1.535320282% / 0.752864838% / 0.482146263% at gains 0.6 / 0.1 / 0. No physical-ECU validation performed; a fresh baseline MLG remains required.
+
 ## 2026-12-07 - m74_9 CLT/IAT stock-path implementation and regression tests
 
 Implemented the findings from the disassembly/MLG investigation. Stock subscription now uses the complete ADC-chain factor F=6364083/6351770 and computes the short threshold as F*0.05/supply; the stale 1.5188 formula and global SHORT_RATIO were removed, with the threshold passed into StockRatioTempFunc. m74_9 CLT/IAT now use divider 1.0, supply 3.3 V and bias 2150 ohm via board defaults/overrides, including correction of old saved tunes; both board MSQs carry 2150 ohm. Updated stock tests to the exact scale and added HotLogStockScale covering both CLT and IAT through the real ADC subscription path. The test first reproduced 72.4559/16.7798 C before the fix and now expects 82.0304/31.3780 C. Validation: 34/34 StockRatio + SensorInit tests pass; standard m74_9 three-stage firmware build and ZW-COVERAGE pass. No physical-ECU validation performed.

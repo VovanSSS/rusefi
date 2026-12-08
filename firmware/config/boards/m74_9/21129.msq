@@ -5641,8 +5641,8 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261207" nPages="1" signature="rusEFI m74_9-clt-iat-stock-table.2026.12.07.m74_9.1595506854" version="5.0"/>
-    <bibliography author="rusEFI 20261207" writeDate="date"/>
+    <versionInfo firmwareInfo="20261208" nPages="1" signature="rusEFI m74_9-clt-iat-stock-table.2026.12.08.m74_9.3084193799" version="5.0"/>
+    <bibliography author="rusEFI 20261208" writeDate="date"/>
     <settings/>
     <userComments/>
 </msq>
