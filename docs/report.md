@@ -1,5 +1,11 @@
 # Work Report
 
+## 2026-12-09 - m74_9 console and firmware rebuild
+
+build(m74_9): rebuild Java console and three-stage firmware
+
+- Validation: `./gradlew :ui:shadowJar` and `compile_m74_9.sh` passed; ZW-COVERAGE is OK. The merged HEX covers 0x08001000..0x080FFFFF, has valid OpenBLT vectors, and its stored OEM CRC-32/MPEG-2 is 0xBA8B0B9C.
+
 ## 2026-12-08 - m74_9 ETB OEM axes and control cadence
 
 fix(etb): match M74.9 OEM position axes and control cadence
