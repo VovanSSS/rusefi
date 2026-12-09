@@ -6392,8 +6392,8 @@
     <page number="4" size="8000">
         <constant name="luaScript"></constant>
     </page>
-    <versionInfo firmwareInfo="20261207" nPages="5" signature="rusEFI m74_9-clt-iat-stock-table.2026.12.08.m74_9.3084193799" version="5.0"/>
-    <bibliography author="rusEFI 20261207" writeDate="date"/>
+    <versionInfo firmwareInfo="20261209" nPages="5" signature="rusEFI maccan-tx-fix.2026.12.09.m74_9.3084193799" version="5.0"/>
+    <bibliography author="rusEFI 20261209" writeDate="date"/>
     <settings/>
     <userComments/>
 </msq>
