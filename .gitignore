@@ -72,3 +72,7 @@ coverage_reports/
 
 # MacCAN binary archive cloned for version A/B debugging (java_console)
 java_console/PCBUSB-Library/
+
+# Python bytecode caches
+__pycache__/
+*.py[cod]

@@ -18,6 +18,41 @@ threads without shutting down the reusable communication executor. A daemon
 thread still consumes native resources and can exhaust macOS's thread limit.
 See `LinkManagerThreadLifecycleTest` for repeated-probe and worker-restart coverage.
 
+After a cable unplug, the console reconnects only through `ConnectionWatchdog`,
+which restarts the link after `CONNECTION_RESTART_DELAY` (10 s) without a
+`HeartBeatListeners` beat. `HeartBeatListeners` is global, and
+`SerialPortScanner` caches a detected ECU for only 3 s, so while the console is
+disconnected it re-probes the ECU every few seconds through its own
+`LinkManager`. Probe links (`setNotifyGlobalStatusOnClose(false)`) must
+therefore never beat the heartbeat or call `ConnectionStatusLogic.markConnected()`.
+If they do, the watchdog never fires and the console stays at "Connecting…".
+The rule is marked `[tag:probe_heartbeat_isolation]`.
+
+After an in-session flash, the application can return on the same serial port
+with a different firmware signature. The live handshake can reuse the scanner’s
+bootloader classification only for that port and the exact returned signature.
+The session needs the matching detection even when port name and type did not
+change and the scanner emitted no inventory change.
+
+### CAN adapter discovery
+
+SocketCAN and PCAN availability means the corresponding `IoStream` opened
+successfully, not merely that the OS exposes a CAN interface. `EcuHardwareProbes`
+publishes that open before sending HELLO and waiting for an ECU signature, since
+the protocol response can time out long after the adapter is usable. A failed
+open stays unavailable; an open without a rusEFI response is an adapter with no
+detected ECU. `SerialPortScanner` validates the callback against the probe's
+port/invalidation generation and pin state before notifying adapter listeners.
+`StartupFrame` schedules those listener updates on Swing's EDT.
+
+The watchdog is the fallback. When the scanner sees the lost port disappear and
+then identifies an ECU on it again, `ConsoleUI.shouldReconnectReturnedPort`
+reconnects at once. While `LinkManager.isAutoReconnectPending()` (the user did
+not disconnect and the watchdog is running), the status badge shows an amber
+"Connecting…" instead of "Disconnected". Reconnects normally skip the "Loading"
+state: the tune comes from the local configuration cache when its CRC matches,
+so the status goes straight from NOT_CONNECTED to CONNECTED.
+
 Console output channels are polled selectively: only names subscribed through
 `SensorCentral.addListener` (active tokens) are requested. Subscribe with the
 output channel name (`GaugeModel.getChannel()`), never the gauge name; a
@@ -64,3 +99,214 @@ improved but did not eliminate failures. Do not replay whole tune-write or
 burn requests to compensate: controller arbitration retries address the
 unsent CAN frame. WeAct can acknowledge setup commands even though CANable
 2 omits them; both support the existing V-response setup barrier.
+
+## Java ECU simulator
+
+`com.rusefi.io.tcp.EcuSimulator` (`:ecu_io`) is the ECU side of the TunerStudio binary protocol in pure
+Java. It answers the command set of `TunerStudio::handleCrcCommand` / `handlePlainCommand`
+(`firmware/console/binary/tunerstudio.cpp`) from in-memory pages and an output channel frame; no engine
+logic runs, that is what the C++ simulator is for. Use it wherever a test needs something to connect to.
+
+- Host it with `BinaryProtocolServer.start(EcuSimulator, port, ...)`; port 0 is ephemeral. A detached
+  `LinkManager` (`getBinaryProtocol() == null`) passed to `BinaryProtocolServer.start(LinkManager, ...)`
+  gets a simulator on top of its `BinaryProtocolState`. Tests use `TestHelper.createVirtualController`.
+- Adding a firmware command means adding it to `EcuSimulator.handleCrcCommand` and `EcuSimulatorTest`.
+  Keep quirks: test command (`t`/`T`) is answered without size and CRC even when the request was framed;
+  `TS_IO_TEST_COMMAND` arguments are big-endian; CRC value is big-endian; hello and version carry the
+  terminating zero.
+- Deliberate deviations from firmware: malformed requests which firmware leaves unanswered (short
+  `TS_READ32_COMMAND` / `TS_CRC32_CHECK_COMMAND`, unknown `TS_SET_LOGGER_SWITCH` mode) get an error code,
+  and a framing error does not desynchronize the session. Legacy offset+count forms of read, write and
+  CRC are accepted besides page+offset+count.
+- In `TcpServerSandbox`, writes update simulated RAM and burns snapshot the requested page in memory.
+  Reads and CRCs still describe RAM; `EcuSimulator.getBurnedPage` observes the separate snapshot.
+  The snapshots do not survive a server restart.
+- `setMaxResponseSize` emulates the firmware transmit buffer (oversized read is `TS_RESPONSE_OUT_OF_RANGE`),
+  `setFsImage` the read-only filesystem image pages, `setPage` the pages besides settings. Tooth logger,
+  trigger scope and performance trace buffers are synthetic.
+
+## Remote tuning proxy
+
+The opt-in `LocalSupportRelayTunnel` can lose the owner's WebSocket when an
+operator disconnects during GUI polling: the relay closes a peer with an
+outstanding binary ACK rather than leaving an ambiguous in-flight ECU request.
+`LocalSupportRelayOwner` reconnects the owner WebSocket with a fresh local TCP
+stream, once per operator attach, without reopening the Console's ECU connection.
+It queries peer status on connection so an operator already attached during
+recovery is counted. An operator should wait for the owner relay to report
+reconnected before reattaching; a rapid reattach can race that rotation.
+The local read-only endpoint briefly waits for a just-closed client handler to
+release its single-client slot before accepting the replacement. The Console
+Actions menu creates and revokes support pairing credentials when
+`show_remote_connection=true` in `shared_io.properties`. Both Consoles use
+`support_relay_url` from that file. `-Drusefi.supportRelayUrl=…` can override it
+at launch; a blank override leaves the relay unconfigured. The visibility flag
+does not secure the relay. `LocalSupportTwoGuiSmoke`
+exercises detach/reattach with separate GUI JVMs, a simulated ECU, local
+Wrangler, and a device-masked virtual display. Ordinary Console startup also
+scans serial devices and checks for firmware updates, so local smoke runs must
+isolate `/dev` and block outbound update requests.
+The owner tunnel opens its local TCP stream before the operator attaches. Its
+read-only endpoint waits through idle packet timeouts without disconnecting;
+otherwise an idle owner relay can end before a second machine joins, while the
+operator WebSocket still reports its own connection as successful.
+For loopback HTTP, use `http://localhost:<port>` for the relay URL:
+`LocalSupportRelaySession` accepts HTTP only when the URI host is exactly
+`localhost`, even if Wrangler binds to `127.0.0.1`; the latter as a URI host
+fails pairing with an HTTPS-required message.
+The owner GUI normally sends `set date` on connection; it skips that command
+when a support relay URL is configured.
+Support-mode Console also disables automatic composite logging: the get-composite
+request implicitly enables ECU logging and is deliberately rejected by the
+read-only endpoint. Ordinary output, text and configuration reads remain allowed.
+The ordinary `rusefi.localSupportPort` listener stays read-only. **Actions →
+Share ECU for Remote Tuning** is the owner's approval to share read and tuning
+access. Pending local ECU edits must be burned or discarded before sharing.
+The owner does not need to save a separate `.msq` file. The pairing card stays
+open while the operator's main-page CRC check triggers automatic verification of
+the owner workspace and ECU RAM; only then does the owner request a grant. The
+grant matches the owner tunnel, ECU connection, and request ID echoed by the
+relay. The owner banner replaces the card and offers **End Session**. The
+relay caps the session at five hours
+from creation. Closing the paired connection also ends its tuning access.
+The session allows page-zero writes and burns only. The owner verifies writes with
+the ECU's RAM CRC, uses the normal burn acknowledgment, and sends each mutation
+once. A burn acknowledgment does not verify flash persistence.
+
+Owner binary requests use `LinkManager`'s communication executor, and queued
+text commands have a separate worker; executor identity alone does not grant
+write access. The owner's **Tuning** tab mirrors verified remote edits as they
+happen, and an acknowledged burn updates the pending-change markers. The owner
+retains its local editing lock through the final tune handoff. An unconfirmed
+ECU result or a workspace that cannot safely accept the image keeps ECU changes
+paused until the owner explicitly reviews the tune read from RAM. Review does
+not burn it.
+
+The operator can use **Attach to Remote ECU** at startup. The Console shows a
+remote-session banner with the local end time and a **Disconnect** button. It disables
+automatic ECU time sync and firmware operations for that connection. The
+terminal `support_operator` adapter is also available.
+
+When the relay and both Consoles advertise gauge streaming, the operator
+subscribes to the visible output ranges. Every 50 ms the owner can service
+both views with one set of ECU reads. The owner reads across gaps within
+one ECU block to save transactions, but sends only the operator's selected
+bytes. Text and tune commands use the ordinary request/reply connection.
+The stream allows up to 12 unacknowledged snapshots; a busy owner skips a
+tick and a slow operator keeps only the newest pending snapshot. Sequence
+numbers are scoped to a subscription and increase even if the gauge values
+have not changed. The sample timestamp is
+the owner clock at the **start** of acquisition; computing display age from
+it requires synchronized clocks. Gauge cadence alone does not measure age.
+Fewer ECU reads can mean more bytes on the local link; 20 Hz is the
+requested cadence, not a guarantee on a slower ECU transport.
+
+An unsupported view, an older peer, or a stream that does not deliver a
+sample for two seconds uses the existing polling path. A new ECU connection
+negotiates its own stream. No ECU firmware change is required.
+
+When both Consoles support output batching, the operator sends the active
+output ranges in one request. The owner reads those ranges using ordinary ECU
+commands, then returns the packed bytes in one relay reply. On the owner, nearby
+ranges can share an ECU read when they fit in one ECU block; gap bytes are
+discarded locally. This trades a few extra bytes on the ECU link for fewer
+transactions without increasing the relay payload. The capability
+uses the relay's existing owner control message and stays negotiated through
+ECU pause/resume on the same WebSocket. A mixed-version pair falls back to
+ordinary polling, using a full block if it takes fewer relay round trips.
+An incomplete batch falls back to ordinary polling for that ECU connection.
+A transport close wakes any incomplete packet read so the old poll releases
+the communication executor for reconnect.
+
+The remote operator polls ECU text at most once per second in the background.
+Selecting **Tools → Messages** (read-only for the remote operator) or
+**Lua Scripting** restores the normal text cadence. Direct ECU connections
+use their normal cadence throughout.
+
+When both Consoles support combined polling, a due text read
+travels with the scheduled telemetry request. The owner reads the outputs first,
+then drains ECU text once and includes it in the same reply. Older peers and
+output plans that cannot be batched still poll text separately. If drained text
+would overflow the combined packet, the owner returns the text intact and the
+operator fetches telemetry separately. No relay or ECU firmware upgrade is needed.
+
+An active tuner can request the normal serial OpenBLT application update
+over a separate relay control message. Sharing the session authorizes that
+request. The owner Console ends remote tuning, adopts the tune, and starts
+the local Device job on the same live ECU. The owner downloads and validates
+the firmware; relay traffic carries neither a firmware file nor a file path.
+The local job does not depend on the support connection.
+During firmware updates and temporary ECU disconnects, the existing WebSockets
+stay open while ECU forwarding and new attachments are blocked. The operator
+banner shows local firmware progress; losing that connection does not cancel
+the job. An update result does not verify the installed firmware version.
+
+With reconnect-capable Consoles and relay, the owner waits for the ECU to
+return and load its tune before both Consoles open fresh ECU streams. The
+relay clears queued frame acknowledgements and the old lease; an operator who
+previously had write access gets a new lease only after CRC verification and
+the owner's local-edit and tune-review checks. The tuner’s diff compares
+pending edits from the previous connection with the freshly read RAM. It can
+re-send selected changes to RAM after the fresh grant. Closing the diff keeps
+it available from **Review Pending Changes**; reconnect never replays edits.
+
+The legacy proxy below is separate from the opt-in, loopback-only
+`LocalReadOnlyEcuServer` described in [Java Frontend App](frontend-app.md).
+Its live `BinaryProtocolServer` path can acknowledge a burn without burning
+the ECU; neither it nor `NetworkConnector` is the read-only support transport.
+Do not expose it as a replacement for owner-serialized support reads.
+
+Three processes, all testable inside one JVM (`FullServerTest` in `:proxy_server`):
+
+- `NetworkConnector` (`:ecu_io`) sits next to the ECU, connects out to the backend and relays packets
+  to the ECU stream. `TS_ONLINE_PROTOCOL` packets are for the connector itself (update requests,
+  `NetworkConnectorContext` turns them into process exit codes for the wrapper script).
+- `Backend` (`:proxy_server`, `BackendLauncher`) accepts controllers on one port and tuning applications
+  on another, plus a JSON API over http (`ProxyClient` paths). `TwoKindSemaphore` gives one tuner
+  exclusive use of a controller; the backend itself only borrows idle controllers for a moment to poke
+  them.
+- `LocalApplicationProxy` (`:ecu_io`) runs on the tuner side: authenticates against the backend and
+  opens a local TCP port for TunerStudio.
+
+`CanTcpProxy` (`:ecu_io`, `[tag:can_tcp_proxy]`) is the local variant for a CAN ECU: it owns a CAN
+`IoStream` and exposes it on TCP port `TcpConnector.DEFAULT_PORT` through `BinaryProtocolProxy`,
+counting relayed request and response payload bytes. The Console starts it from Tools >
+TunerStudio via CAN Proxy (`CanProxyMode`, offered when `LinkManager.isCanPort` holds for the
+connected port). The adapter has one owner at a time, so the mode calls `LinkManager.disconnect()`,
+suspends the port scanner (it would probe the adapter and list the proxy's own TCP port as a
+simulator), shows `CanProxyPanel` through the full-screen host, and on stop resumes scanning and calls
+`LinkManager.reconnect(port)`. `CanBusToTcpSandbox` is the command-line harness with adapter
+auto-detection and `.ini` cache priming.
+
+Keep-alive is `TS_OUTPUT_COMMAND` without offset and size (`LocalApplicationProxy.KEEP_ALIVE_REQUEST`):
+firmware answers with the whole frame, so the request does not depend on the output channel layout of
+the connected controller. The backend decodes gauges for the controllers list only when
+`BinaryProtocol.iniFileProvider` knows the `.ini` of that signature.
+
+`rusEFISSLContext` creates plain sockets: nothing on those ports is encrypted.
+
+Coverage: `:ecu_io` and `:proxy_server` apply JaCoCo, `gradlew :proxy_server:test` writes
+`build/reports/jacoco/test/html/index.html` including the `:ecu_io` proxy, server and tcp packages.
+
+### Diagnosing SocketCAN flow control
+
+During internal stimulation the ECU heartbeat can continue through a Console timeout.
+Capture both tuning IDs and the heartbeat together. A segmented request on 0x710
+must wait for the ECU's clear-to-send on 0x720 before sending its first consecutive
+frame. Some receivers advertise zero separation time and still drop closely spaced
+frames under load. Their bundles can set `isotp_consecutive_frame_delay_ms` to pace
+Console-to-ECU consecutive frames.
+
+The reverse direction is negotiated independently. Console advertises
+`isotp_flow_control_separation_time_ms` (STmin) and
+`isotp_flow_control_block_size` (BS) when an ECU-to-Console response starts. A
+nonzero BS makes Console send another clear-to-send after each complete block;
+firmware honors both that limit and standard millisecond or 100-microsecond STmin
+encodings. The defaults remain BS 0 and STmin 0, allowing an unpaced response to
+finish without another flow-control frame. `isotp_flow_control_timeout_ms` controls
+how long Console waits for the first ECU clear-to-send on segmented requests and is
+independent of the overall binary-protocol timeout.
+
+Exercise a long text command as well as output reads when checking pacing. A typical
+output read needs only one consecutive request frame, so it does not exercise block
+renewal or sustained pacing.

@@ -13,6 +13,7 @@
 #include "engine_module.h"
 #include "closed_loop_controller.h"
 #include "engine_configuration.h"
+#include "pwm_generator_logic.h"
 
 void initAlternatorCtrl();
 
@@ -29,6 +30,12 @@ public:
 	expected<percent_t> getOpenLoop(float target) override;
 	expected<percent_t> getClosedLoop(float setpoint, float observation) override;
 	void setOutput(expected<percent_t> outputValue) override;
+
+	// starts the PWM once pin and frequency allow it, later applies frequency changes
+	void startOrUpdatePwm();
+	bool isPwmStarted() const { return m_pwm.isStarted(); }
+	float getPwmFrequencyHz() const { return m_pwm.getFrequencyHz(); }
 private:
 	Pid alternatorPid;
+	ConfigurablePwm m_pwm;
 };

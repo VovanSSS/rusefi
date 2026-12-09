@@ -87,33 +87,10 @@ class ICanReceiver {
 public:
   virtual can_msg_t receive(CANRxFrame *crfp, can_sysinterval_t timeout) = 0;
   virtual void onTpFirstFrame() = 0;
-  /**
-   * Snapshot the flow-control frame counter. Must be called BEFORE the FIRST
-   * frame of a multi-frame send goes out - see waitForFlowControl.
-   */
-  virtual uint32_t getFcCounterSnapshot() { return 0; }
-
-  /**
-   * Wait for the ISO-TP flow control frame that acknowledges our FIRST frame.
-   * initialFcCounter is the snapshot taken BEFORE the FIRST frame was sent:
-   * the FC can arrive while the sending thread is still inside canTransmit or
-   * is preempted right after it, and comparing against a counter captured
-   * after the send would miss exactly that FC and time out a perfectly
-   * healthy exchange (the host then never receives the consecutive frames and
-   * drops the link).
-   * Implementations MUST NOT consume regular data frames while waiting: foreign
-   * frames that arrive in the meantime (background output-channel requests, the
-   * next write chunk) have to stay queued for the next read, otherwise the shared
-   * RX state machine corrupts mid-packet and the next command gets truncated.
-   */
-  virtual can_msg_t waitForFlowControl(uint32_t, uint8_t*, uint8_t*, can_sysinterval_t) { return CAN_MSG_TIMEOUT; }
-
-  // Merged from master alongside CanRxMessageSource::prepareFlowControlWait/getFlowControl:
-  // declared non-pure so transports implementing either variant still compile.
   // Arm before transmitting the first frame, so an immediate reply is retained.
-  virtual void prepareFlowControlWait() {}
+  virtual void prepareFlowControlWait() = 0;
   // Receiving TX acknowledgements must not consume queued incoming commands.
-  virtual can_msg_t receiveFlowControl(CANRxFrame*, can_sysinterval_t) { return CAN_MSG_TIMEOUT; }
+  virtual can_msg_t receiveFlowControl(CANRxFrame *crfp, can_sysinterval_t timeout) = 0;
 };
 
 class IsoTpBase {

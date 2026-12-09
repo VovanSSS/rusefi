@@ -1870,9 +1870,6 @@ null
 ### tunerStudioSerialSpeed
 Secondary TTL channel baud rate
 
-### anotherCiTest
-null
-
 ### tcu_rangeSensorBiasResistor
 
 

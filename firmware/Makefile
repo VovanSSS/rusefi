@@ -80,8 +80,20 @@ endif
 # Compiler options here.
 # yes we have two kinds of EXTRA_*PARAMS so that we can define those in two different places independently
 #
+# GCC reads -fno-inline-functions as "do not inline functions that are not
+# declared inline". clang reads the same flag as "inline nothing except
+# always_inline", which turns every trivial getter and constructor into a call;
+# -finline-hint-functions is clang's spelling of the GCC behaviour. USE_OPT also
+# feeds the GCC assembler and link steps of a clang build, which reject that
+# spelling, so it is added to the clang command (CC/CPPC) further down instead.
+ifeq ($(USE_CLANG),yes)
+  RUSEFI_INLINE_OPT =
+  CLANG_INLINE_OPT = -finline-hint-functions
+else
+  RUSEFI_INLINE_OPT = -fno-inline-functions
+endif
 ifeq ($(USE_OPT),)
-  USE_OPT = $(EXTRA_PARAMS) $(EXTRA_2_PARAMS) $(EXTRA_3_PARAMS) $(DEBUG_LEVEL_OPT) $(RFLAGS) -fomit-frame-pointer -fsingle-precision-constant  -fno-inline-functions
+  USE_OPT = $(EXTRA_PARAMS) $(EXTRA_2_PARAMS) $(EXTRA_3_PARAMS) $(DEBUG_LEVEL_OPT) $(RFLAGS) -fomit-frame-pointer -fsingle-precision-constant  $(RUSEFI_INLINE_OPT)
 endif
 
 # EFI_UNIT_TEST determines if we are running in a unit test (hide things from hw/sim)
@@ -294,9 +306,17 @@ include $(PROJECT_DIR)/common.mk
 include $(PROJECT_DIR)/controllers/modules/modules.mk
 
 ifeq ($(USE_OPENBLT),yes)
-  # Reserve start of flash for OpenBLT
-  USE_OPT += -Wl,--defsym=HAS_BOOTLOADER=1
   DDEFS += -DEFI_USE_OPENBLT=TRUE
+  # Reserve the start of flash for the bootloader: the linker script keys off
+  # DEFINED(HAS_BOOTLOADER), which must precede --script on the ld command line.
+  HAS_BOOTLOADER_DEFSYM := --defsym=HAS_BOOTLOADER=1
+
+ ifeq ($(CPU_ARCH),ARMCMx)
+  USE_OPT   += -Wl,$(HAS_BOOTLOADER_DEFSYM)
+ else
+  USE_LDOPT := $(USE_LDOPT),$(HAS_BOOTLOADER_DEFSYM)
+ endif
+
 endif
 
 $(info PROJECT_BOARD: $(PROJECT_BOARD))
@@ -402,15 +422,26 @@ ifeq ($(CROSS_COMPILE),)
 else
   TRGT = $(CROSS_COMPILE)
 endif
-CC   = $(TRGT)gcc
-CPPC = $(TRGT)g++
-# Enable loading with g++ only if you need C++ runtime support.
-# NOTE: You can use C++ even without C++ support if you are careful. C++
-#       runtime support makes code size explode.
-LD   = $(CC)
-#LD   = $(CPPC)
+ifeq ($(USE_CLANG),yes)
+  # Compile C and C++ with clang, plus any board-supplied CLANG_TARGET_FLAGS
+  # (for example a target triple and sysroot). Assembly, linking and binutils
+  # stay on the GCC toolchain.
+  CC   = clang $(CLANG_TARGET_FLAGS) $(CLANG_INLINE_OPT)
+  CPPC = clang++ $(CLANG_TARGET_FLAGS) $(CLANG_INLINE_OPT)
+  LD   = $(TRGT)gcc
+  AS   = $(TRGT)gcc -x assembler-with-cpp
+  ASXC = $(TRGT)gcc
+else
+  CC   = $(TRGT)gcc
+  CPPC = $(TRGT)g++
+  # Enable loading with g++ only if you need C++ runtime support.
+  # NOTE: You can use C++ even without C++ support if you are careful. C++
+  #       runtime support makes code size explode.
+  LD   = $(CC)
+  #LD   = $(CPPC)
+  AS   = $(CC) -x assembler-with-cpp
+endif
 CP   = $(TRGT)objcopy
-AS   = $(CC) -x assembler-with-cpp
 AR   = $(TRGT)ar
 OD   = $(TRGT)objdump
 SZ   = $(TRGT)size

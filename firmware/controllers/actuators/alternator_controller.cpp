@@ -19,9 +19,7 @@
 #error "Unexpected OS ACCESS HERE"
 #endif /* HAS_OS_ACCESS */
 
-static SimplePwm alternatorControl("alt");
-
-AlternatorController::AlternatorController() {
+AlternatorController::AlternatorController() : m_pwm("alt") {
 	alternatorPid.initPidClass(&engineConfiguration->alternatorControl);
 }
 
@@ -72,11 +70,26 @@ expected<percent_t> AlternatorController::getClosedLoop(float setpoint, float ob
 
 void AlternatorController::setOutput(expected<percent_t> outputValue) {
 	if (outputValue) {
-		alternatorControl.setSimplePwmDutyCycle(PERCENT_TO_DUTY(outputValue.Value));
+		m_pwm.setSimplePwmDutyCycle(PERCENT_TO_DUTY(outputValue.Value));
 	} else {
 		// Shut off output if not needed
 		alternatorPid.reset();
-		alternatorControl.setSimplePwmDutyCycle(0);
+		m_pwm.setSimplePwmDutyCycle(0);
+	}
+}
+
+/**
+ * Runs on ECU start and on every configuration change, after output pins are registered.
+ */
+void AlternatorController::startOrUpdatePwm() {
+	m_pwm.startOrUpdate("Alternator control",
+			&engine->scheduler,
+			&enginePins.alternatorPin,
+			engineConfiguration->alternatorControlPin,
+			engineConfiguration->alternatorPwmFrequency);
+	if (!isBrainPinValid(engineConfiguration->alternatorControlPin)) {
+		// onFastCallback() no longer runs the control loop
+		alternatorPid.reset();
 	}
 }
 
@@ -84,17 +97,11 @@ void AlternatorController::onConfigurationChange(engine_configuration_s const * 
 	if(!alternatorPid.isSame(&previousConfiguration->alternatorControl)) {
 		alternatorPid.reset();
 	}
+	startOrUpdatePwm();
 }
 
 void initAlternatorCtrl() {
-	if (!isBrainPinValid(engineConfiguration->alternatorControlPin))
-		return;
-
-	startSimplePwm(&alternatorControl,
-				"Alternator control",
-				&engine->scheduler,
-				&enginePins.alternatorPin,
-				engineConfiguration->alternatorPwmFrequency, 0);
+	engine->module<AlternatorController>()->startOrUpdatePwm();
 }
 
 #endif /* EFI_ALTERNATOR_CONTROL */

@@ -6,6 +6,9 @@ import com.opensr5.ini.IniFileMetaInfoImpl;
 import com.opensr5.ini.IniFileModel;
 import com.opensr5.ini.RawIniFile;
 import com.rusefi.ini.reader.IniFileReaderUtil;
+import com.rusefi.ini.reader.IniParsingException;
+import com.rusefi.tune.xml.Constant;
+import com.rusefi.tune.xml.Msq;
 import com.rusefi.tune.xml.MsqFactory;
 import com.rusefi.util.RestorePointStore;
 import org.junit.jupiter.api.AfterEach;
@@ -166,13 +169,48 @@ class RestorePointsWindowTest {
         assertEquals(60f, diff.restored.getByteBuffer(4, 4).getFloat(), 0f);
     }
 
+    // #10741: preview a TunerStudio point saved in imperial units against the open tune's ECU values.
+    @Test
+    void restorePreviewUsesSavedImperialUnitsAndRetainsOmittedFields() throws IniParsingException {
+        String text = "[Constants]\nsignature = \"" + SIGNATURE + "\"\n"
+            + "nPages = 1\npageSize = 9\npageReadCommand = \"r\"\nochBlockSize = 0\npage = 1\n"
+            + "useMetricOnInterface = bits, U08, 0, [0:0], \"Imperial\", \"Metric\"\n"
+            + "temperature = scalar, S08, 1, {useMetricOnInterface ? \"C\" : \"F\"},"
+            + " {useMetricOnInterface ? 1 : 1.8}, {useMetricOnInterface ? 0 : 17.77777}, -40, 127, 0\n"
+            + "pressure = scalar, F32, 2, {useMetricOnInterface ? \"kPa\" : \"psi\"},"
+            + " {useMetricOnInterface ? 1 : 0.145038}, 0, 0, 1000, 1\n"
+            + "fanBins = array, S08, 6, [2], {useMetricOnInterface ? \"C\" : \"F\"},"
+            + " {useMetricOnInterface ? 1 : 1.8}, {useMetricOnInterface ? 0 : 17.77777}, -40, 127, 0\n"
+            + "retained = scalar, U08, 8, \"\", 1, 0, 0, 255, 0\n";
+        RawIniFile raw = IniFileReaderUtil.read(new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)));
+        IniFileModel model = IniFileReaderUtil.readIniFile(raw, "imperial-restore-test.ini", new IniFileMetaInfoImpl(raw));
+        ConfigurationImage current = ConfigurationImageTestHelper.newLittleEndian(new byte[]{
+            0, 38, 0, 0, 0, 0, 50, 40, 77
+        });
+        current.getByteBuffer(2, 4).putFloat(100);
+        Msq point = Msq.create(9, SIGNATURE);
+        point.findPage().constant.add(new Constant("useMetricOnInterface", null, "\"Imperial\"", null));
+        point.findPage().constant.add(new Constant("temperature", "F", "100", "0"));
+        point.findPage().constant.add(new Constant("pressure", "psi", "43.5114", "1"));
+        point.findPage().constant.add(new Constant("fanBins", "F", "140 100", "0", "2", "1"));
+
+        RestorePointDiff diff = RestorePointDiff.of(point, current, model);
+
+        assertEquals(38, diff.restored.getContent()[1]);
+        assertEquals(300f, diff.restored.getByteBuffer(2, 4).getFloat(), 0.001f);
+        assertEquals(60, diff.restored.getContent()[6]);
+        assertEquals(38, diff.restored.getContent()[7]);
+        assertEquals(77, diff.restored.getContent()[8], "the field omitted from the point is retained");
+    }
+
     @Test
     void listsPointsWithWhyAndDifferencesAndRestoresTheSelectedOne() throws Exception {
         assumeFalse(GraphicsEnvironment.isHeadless(), "The window is a JDialog: requires a desktop or Xvfb");
         IniFileModel ini = ini();
         RestorePointStore store = new RestorePointStore(dir, 50, Clock.systemUTC());
-        store.saveAlways(MsqFactory.valueOf(olderTune(), ini), RestorePointStore.Reason.MANUAL, "before idle work");
-        AtomicReference<ConfigurationImage> restored = new AtomicReference<>();
+        RestorePointStore.RestorePoint point = store.saveAlways(MsqFactory.valueOf(olderTune(), ini),
+            RestorePointStore.Reason.MANUAL, "before idle work");
+        AtomicReference<RestorePointStore.RestorePoint> restored = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> {
             window = new RestorePointsWindow(null, store, () -> ini, RestorePointsWindowTest::openTune,
                 image -> {
@@ -202,8 +240,8 @@ class RestorePointsWindowTest {
             assertFalse(window.carBox.isVisible(), "one car: nothing to pick");
 
             window.restoreButton.doClick();
-            assertArrayEquals(olderTune().getContent(), restored.get().getContent());
-            assertFalse(window.getDialogForTests().isDisplayable(), "the window closes once restored");
+            assertEquals(point.file, restored.get().file);
+            assertFalse(window.getDialogForTests().isDisplayable(), "the browser closes so the review can take focus");
         });
     }
 
@@ -253,9 +291,9 @@ class RestorePointsWindowTest {
             window.setDetailWorkForTests(Runnable::run);
             window.reload();
             assertEquals("0", window.pointsTable.getValueAt(0, 2));
-            assertTrue(window.descriptionLabel.getText().endsWith("It is the same as the tune open now."),
+            assertTrue(window.descriptionLabel.getText().endsWith("No differences on the main tune page."),
                 window.descriptionLabel.getText());
-            assertFalse(window.restoreButton.isEnabled());
+            assertTrue(window.restoreButton.isEnabled(), "the detailed review can still find changes on secondary pages");
         });
     }
 
@@ -311,7 +349,7 @@ class RestorePointsWindowTest {
         // this .ini has no Vehicle Name: the open car goes by its ECU's serial
         store.setSerialSourceForTests(() -> java.util.OptionalLong.of(7));
         store.save(MsqFactory.valueOf(olderTune(), ini), "Hunchback", RestorePointStore.Reason.BEFORE_BURN, null);
-        AtomicReference<ConfigurationImage> restored = new AtomicReference<>();
+        AtomicReference<RestorePointStore.RestorePoint> restored = new AtomicReference<>();
         AtomicReference<String> asked = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> {
             window = new RestorePointsWindow(null, store, () -> ini, RestorePointsWindowTest::openTune,

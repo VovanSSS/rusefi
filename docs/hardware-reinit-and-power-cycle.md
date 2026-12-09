@@ -92,8 +92,8 @@ Start phase:
 
 Two styles coexist inside this flow, both quoted from the code comment in
 `applyNewHardwareSettings`: some hardware is restarted *unconditionally* on any burn
-(e.g. VVT pins, boost pin), while for other systems extra effort is made to restart
-*only if* the relevant settings changed (SPI buses, idle hardware, clutch pin) using
+(e.g. trigger emulator pins), while for other systems extra effort is made to restart
+*only if* the relevant settings changed (SPI buses, idle stepper hardware, clutch pin) using
 `isConfigurationChanged`.
 
 ### Board participation in dynamic pin start/stop
@@ -116,6 +116,34 @@ all-stops-before-any-starts invariant:
 - `custom_board_StartHardware` - called at the end of `startHardware()`, which runs on
   BOTH ECU start and configuration change. Claim board-owned configurable pins here
   from `engineConfiguration`.
+
+Engine modules get `onConfigurationChange()` after `applyNewHardwareSettings()` returns,
+with output pins already re-registered.
+
+Alternator, boost solenoid, tachometer, VVT solenoid, idle solenoid and both radiator fan outputs use
+`ConfigurablePwm` (`controllers/system/timer/pwm_generator_logic.h`), a `SimplePwm`
+that is never restarted. `startOrUpdate()` is the single entry for boot and burn:
+
+- the driver starts the first time a pin and a frequency of at least 1 Hz are both
+  configured, and is kept for the ECU lifetime;
+- it drives the `RegisteredOutputPin`, so later pin moves follow the registered output;
+- a changed frequency goes through `SimplePwm::setFrequency()`, below 1 Hz pauses
+  output; passing NAN starts the driver paused and leaves frequency to the owner;
+- while held off (no pin) the output is driven inactive once, duty requests are ignored
+  and the software PWM timer stops writing the pin, so the owner can drive the same pin
+  as a plain on/off output.
+
+| Output | Entry | Notes |
+|---|---|---|
+| Alternator | `AlternatorController::startOrUpdatePwm()` from module `onConfigurationChange` | |
+| Boost solenoid | `startBoostPin()` from the start phase above | held off while `isBoostControlEnabled` is off |
+| Tachometer | `TachometerModule::startOrUpdatePwm()` from module `onConfigurationChange` | NAN frequency: `onFastCallback()` sets frequency and duty from RPM |
+| VVT solenoids | `stopVvtControlPins()` / `startVvtControlPins()` from the stop and start phases above | plain `OutputPin` per cam, released and re-claimed only when its `vvtPins` entry changes; bench-test aware pin callback, so no gpio chip PWM |
+| Idle solenoids | `startIdleSolenoidPwm()` on every burn, and from `initIdleHardware()` at boot | second coil held off outside double solenoid mode, both held off with stepper idle; `isIdleHardwareRestartNeeded()` covers stepper hardware only |
+| Radiator fans | `FanController::updatePwmHardware()` from `onSlowCallback()` whenever PWM enable, pin or frequency differ from what was applied | held off in relay mode and until burn registers an edited pin; relay logic then owns the pin |
+
+Prefer this class over calling `startSimplePwm()` again on a running PWM: a repeated
+start resets the cycle and, on a gpio chip, claims another chip PWM device.
 
 Boards that only claim fixed pins (not user-adjustable, e.g. the Hellen CAN terminator
 output) do not need these and can keep one-time setup in `custom_board_InitHardware`.
@@ -157,7 +185,6 @@ conservative in a few places (marked below).
 | `canWriteEnabled`, `canReadEnabled`, `can1ListenMode`, `can2ListenMode` | `initCan()` is boot-only: RX/TX threads are created once (ChibiOS threads cannot be torn down here), and listen-only mode is baked into the controller registers at `canStart()` (`hw_layer/drivers/can/can_hw.cpp`). Only CAN *pin* start/stop is dynamic. |
 | `enableAemXSeries`, `enableAemXSeriesEgt` | CAN wideband/EGT sensor objects are registered once at boot (`initCanSensors()`, `initLambda()`, `initEgt()`); the sensor registry has no unregister. The analog-vs-CAN AFR conflict check also runs at init only. |
 | `etb_use_two_wires`, `etbFreq`, `etbFunctions1`, `etbFunctions2` | DC-motor hardware wiring mode, PWM frequency and function-to-motor assignment are fixed in `initElectronicThrottle()` -> `initDcMotor()` at boot (`actuators/dc_motors.cpp`). The runtime ETB callback (`onConfigurationChangeElectronicThrottleCallback`) refreshes control parameters (PID etc.) only. |
-| `alternatorPwmFrequency` | `initAlternatorCtrl()` starts the alternator PWM once from `initEngineController()`; there is no alternator entry in `applyNewHardwareSettings()`. |
 | `auxAnalogInputs1` .. `auxAnalogInputs8` | Slow-ADC channel/pad setup for these raw inputs happens during boot-time ADC init; the burn path only recalculates *fast* ADC indexes (`calcFastAdcIndexes()`). |
 | `cylinderBore`, `knockFrequency`, `enableSoftwareKnock` | `initSoftwareKnock()` is boot-only: it derives the target frequency (explicit `knockFrequency`, else bore-based via `bore2frequency(cylinderBore)`), computes bandpass filter coefficients, claims the fixed knock ADC pads and starts the knock DSP thread (`controllers/sensors/impl/software_knock.cpp`). |
 | `injectorCompensationMode` | Changes the *interpretation* of the injector flow / rail-pressure settings used by the fueling math; declared reboot-only so the mode and the values it reinterprets are guaranteed to be applied as one coherent set from stored config. |
@@ -172,9 +199,6 @@ dynamic, remove the ini entry in the same change.
 
 | Setting(s) | Current firmware behavior |
 |---|---|
-| `idle_solenoidFrequency` | `isIdleHardwareRestartNeeded()` explicitly checks `idle.solenoidFrequency` and re-runs `initIdleHardware()` on burn (`actuators/idle_hardware.cpp`). |
-| `boostPwmFrequency` | `startBoostPin()` is called unconditionally on every burn and re-applies the frequency (`actuators/boost_control.cpp`). |
-| `vvtPins1` .. `vvtPins4`, `vvtOutputFrequency` | `stopVvtControlPins()` / `startVvtControlPins()` run on every burn and restart the PWM with current pins and frequency (`actuators/vvt.cpp`). |
 | `startStopButtonPin`, `startStopButtonMode` | The button is a `ButtonDebounce`; the debounce configuration list is stopped/restarted on burn and `initStartStopButton()` is part of `startHardware()`. |
 | `etbSplit` | TPS redundancy split threshold is re-applied by `initTps()` which runs inside `reconfigureSensors()` on every burn (`init/sensor/init_tps.cpp`). |
 
@@ -185,6 +209,12 @@ only re-inits their chip-select pins (`startSmartCsPins()`, workaround for issue
 #2107). The chips themselves are configured once at boot; changing a chip's CS pin or
 per-chip settings on the fly does not work (see the TODO comment in `hardware.cpp`),
 and these fields are not currently in the `requiresPowerCycle` list.
+
+`ConfigurablePwm` outputs on a gpio chip with its own PWM
+channel: `startSimplePwm()` binds the channel to the chip pad and there is no release
+path. Moving the pin away from that pad holds the output off with a "pin change needs
+ECU restart" warning until reboot; moving it back resumes control. These pins are not
+in the `requiresPowerCycle` list because every other pin change applies live.
 
 ## Adding a new setting - decide which bucket it goes in
 

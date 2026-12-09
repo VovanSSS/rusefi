@@ -242,14 +242,9 @@ int CanStreamerState::sendDataTimeout(const uint8_t *txbuf, int numBytes, can_sy
 
 	// multiple frames
 
-#if !EFI_UNIT_TEST // todo: add FC to unit-tests?
-	// Snapshot the FC counter BEFORE the FIRST frame goes out. The FC can arrive
-	// while this thread is still inside sendFrame()/canTransmit or is preempted
-	// right after the send returns; capturing the counter after the send would
-	// miss exactly that FC and time out - the consecutive frames never go out,
-	// the host sees a stalled multi-frame exchange and drops the connection.
-	uint32_t initialFcCounter = rxTransport->getFcCounterSnapshot();
-#endif /* EFI_UNIT_TEST */
+	// Discard stale acknowledgements before FF, never after transmit returns:
+	// the CAN reader may queue our reply while transmit is still completing.
+	rxTransport->prepareFlowControlWait();
 
 	// send the first header frame (FF)
 	IsoTpFrameHeader header;
@@ -262,44 +257,63 @@ int CanStreamerState::sendDataTimeout(const uint8_t *txbuf, int numBytes, can_sy
 	offset += numSent;
 	numBytes -= numSent;
 
-	// get a flow control (FC) frame
-#if !EFI_UNIT_TEST // todo: add FC to unit-tests?
-	// The FC is handled at the transport level: CanTsListener routes FC frames to the
-	// TX path and they never enter the RX FIFO. Foreign frames that arrive while we
-	// wait (background output-channel requests, the next write chunk) stay queued for
-	// the next command. Previously this loop consumed them through receiveFrame(),
-	// which corrupted the shared ISO-TP RX state mid-packet and truncated the next
-	// command ("Got only N bytes while expecting M" + outofrange storm -> the tune
-	// chunks were silently lost and the burn persisted stale page data).
 	uint8_t blockSize = 0;
-	uint8_t minSeparationTime = 0;
-	// The FC deadline must cover the worst-case mailbox delay of the FIRST
-	// frame that just went out (serial sends retry up to 3 x 500ms in
-	// can_msg_tx.cpp). With the old 1s window the host's FC (sent immediately
-	// after receiving the FF) could arrive after the wait had expired - the
-	// consecutive frames never went out and the host hung on a truncated
-	// response. The +2s slack is harmless: the console's read timeout is 10s.
-	if (rxTransport->waitForFlowControl(initialFcCounter, &blockSize, &minSeparationTime, timeout + TIME_MS2I(2000)) != CAN_MSG_OK) {
+	[[maybe_unused]] int separationTimeUs = 0; // Unit tests do not sleep.
+	auto receiveFlowControl = [&]() {
+		CANRxFrame rxmsg;
+		for (size_t numFcReceived = 0; ; numFcReceived++) {
+			if (rxTransport->receiveFlowControl(&rxmsg, timeout) != CAN_MSG_OK) {
 #ifdef SERIAL_CAN_DEBUG
-		PRINT("*** ERROR: CAN Flow Control frame not received" PRINT_EOL);
+				PRINT("*** ERROR: CAN Flow Control frame not received" PRINT_EOL);
 #endif /* SERIAL_CAN_DEBUG */
-		if (engineConfiguration->verboseIsoTp) {
-			PRINT("*** INFO: CAN Flow Control frame not received" PRINT_EOL);
+				if (engineConfiguration->verboseIsoTp) {
+					PRINT("*** INFO: CAN Flow Control frame not received" PRINT_EOL);
+				}
+				return false;
+			}
+			if (rxmsg.DLC < 3) {
+				return false;
+			}
+			uint8_t frameType = (rxmsg.data8[isoHeaderByteIndex] >> 4) & 0xf;
+			uint8_t flowStatus = rxmsg.data8[isoHeaderByteIndex] & 0xf;
+			// if something is not ok
+			if ((frameType != ISO_TP_FRAME_FLOW_CONTROL) || (flowStatus != CAN_FLOW_STATUS_OK)) {
+				// if the receiver is not ready yet and asks to wait for the next FC frame (give it 3 attempts)
+				if ((frameType == ISO_TP_FRAME_FLOW_CONTROL) && (flowStatus == CAN_FLOW_STATUS_WAIT_MORE) && (numFcReceived < 3)) {
+					continue;
+				}
+#ifdef SERIAL_CAN_DEBUG
+				efiPrintf("*** ERROR: CAN Flow Control mode not supported");
+#endif /* SERIAL_CAN_DEBUG */
+				return false;
+			}
+			blockSize = rxmsg.data8[isoHeaderByteIndex + 1];
+			uint8_t minSeparationTime = rxmsg.data8[isoHeaderByteIndex + 2];
+			if (minSeparationTime <= 0x7f) {
+				separationTimeUs = minSeparationTime * 1000;
+			} else if (minSeparationTime >= 0xf1 && minSeparationTime <= 0xf9) {
+				separationTimeUs = (minSeparationTime - 0xf0) * 100;
+			} else {
+				separationTimeUs = 0;
+			}
+			return true;
 		}
-		//warning(ObdCode::CUSTOM_ERR_CAN_COMMUNICATION, "CAN Flow Control frame not received");
+	};
+
+	// get the initial flow control (FC) frame
+#if EFI_UNIT_TEST
+	if (enableFlowControlForTest && !receiveFlowControl()) {
 		return 0;
 	}
-	if (blockSize != 0 || minSeparationTime != 0) {
-		// todo: process other Flow Control fields (see ISO 15765-2)
-#ifdef SERIAL_CAN_DEBUG
-		efiPrintf("*** ERROR: CAN Flow Control fields not supported");
-#endif /* SERIAL_CAN_DEBUG */
-		//warning(ObdCode::CUSTOM_ERR_CAN_COMMUNICATION, "CAN Flow Control fields not supported");
+#else
+	if (!receiveFlowControl()) {
+		return 0;
 	}
-#endif /* EFI_UNIT_TEST */
+#endif
 
 	// send the rest of the data
 	int idx = 1;
+	size_t framesInBlock = 0;
 	while (numBytes > 0) {
 		int len = minI(numBytes, 7 - isoHeaderByteIndex);
 		// keep the broadcast pause alive through the whole burst (a 1 KB
@@ -315,6 +329,20 @@ int CanStreamerState::sendDataTimeout(const uint8_t *txbuf, int numBytes, can_sy
 			break;
 		offset += numSent;
 		numBytes -= numSent;
+		framesInBlock++;
+
+#if ! EFI_UNIT_TEST
+		if (separationTimeUs) {
+			chThdSleepMicroseconds(separationTimeUs);
+		}
+#endif // EFI_UNIT_TEST
+
+		if (numBytes > 0 && blockSize > 0 && framesInBlock >= blockSize) {
+			if (!receiveFlowControl()) {
+				break;
+			}
+			framesInBlock = 0;
+		}
 	}
 	return offset;
 }

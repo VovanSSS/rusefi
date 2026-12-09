@@ -519,65 +519,14 @@ For detailed technical documentation intended for AI assistants, see:
 - [Console Pinout Tab](docs/AI/pinout-tab.md) - Connector YAML packaging, cache validation, pin rendering, tune assignments, and Tuning navigation.
 - [PatchCordHelper Pinout Tool](docs/AI/pinout-helper.md) - Patchcord wiring matches, assembly steps, connector images, and generated instructions.
 - [Java Connectivity & UI Unit Testing](docs/java-connectivity-ui-unit-testing.md) - Test approach for the console connectivity/flashing/session layer and Swing UI: established fake/seam patterns and a refactoring-cost-ordered test backlog.
-
-### Console Swing invariant: one glass pane per frame
-
-A `JFrame` has exactly one glass pane (`JFrame.setGlassPane` delegates to `getRootPane().setGlassPane`). In the console TWO subsystems both grab the main frame's glass pane: `MainFrame`'s `FrameOverlay`s (config error, unsaved-tune, firmware-update prompts) and `TabbedPanel.installGlassPane()` (the loading/updating/critical-error `statusGlassPane`). They only coexist because `installGlassPane` runs once early (on the tabbedPane's `SHOWING_CHANGED` `invokeLater`) and `showOverlay` save/restores `previousGlassPane`. Any `FrameOverlay` shown *during* start-up races that install and gets silently replaced by the invisible status pane while `activeOverlay` still points at the orphan - the overlay is logically "up" but never on screen (issue #10219, config-error overlay shown at connect time). If you add or move a start-up overlay, make it displacement-aware: re-assert when `frame.getGlassPane() != yourOverlay` (see `ConfigErrorOverlayController`'s `displaced` predicate). A single glass-pane arbiter would remove the whole class of bug.
-
-### Swing startup readiness in tests
-
-An enabled control can be a transient state between startup operations. In
-`LLMTab`, opening a saved account enables controls before an `invokeLater`
-starts model loading and disables them again. Separate EDT calls to observe
-enabled and `doClick()` can therefore lose the click. The cancellation test
-hit this in CI check 113887619777; wait for the fake transport's initial model
-request plus enabled controls before clicking. That report was attached to
-the Windows check suite, but its failing XML and logs came from the Linux
-console workflow (run 37950058647); inspect the producing workflow rather
-than inferring the host from the report association.
-
-### Java tests run headless on CI
-
-The console workflow's `./gradlew test` step runs on Ubuntu without
-`xvfb-run`, so Java reports `GraphicsEnvironment.isHeadless()`; a Windows
-desktop run is not headless. Drag and drop setup differs: headless Swing
-installs no `DropTarget` (`getDropTarget()` returns null after
-`setTransferHandler`), and `JList.setDragEnabled(true)` throws
-`HeadlessException`. A synthetic mouse press on a `JTree` throws too: its
-look and feel reads the toolkit's menu shortcut key, so send test clicks to a
-plain component when only the press itself matters. Guard such calls, and
-reproduce CI locally with `JAVA_TOOL_OPTIONS=-Djava.awt.headless=true ./gradlew :ui:test`.
-`Component.dispatchEvent` does not deliver key or mouse events to a component that is not
-displayed (key events are retargeted to the absent focus owner), so a test can silently exercise
-nothing. Invoke the component's own listeners or bound actions directly (see
-`SettingsSearchPopupTest.theTabBarBoxOpensTheSearchWithWhatWasTyped`).
-
-### Option-pane dialogs keep their first size
-
-`JOptionPane.showConfirmDialog` sizes its dialog once and does not grow it. If the content's
-preferred size then increases (a row shown, a taller preview), `GridBagLayout` is short of space and
-drops every row to its minimum size: a `JScrollPane` collapses to about one row. Keep such content's
-preferred size constant while it is edited: give scroll panes a minimum equal to their preferred
-size, reserve fixed-size slots for changing content, and switch alternatives with `CardLayout`
-rather than `setVisible` (see `CustomIndicatorDialog`, `contentKeepsItsSizeWhileEditing`).
-
-### Swing clicks on drag-enabled components
-
-AWT sends no `MOUSE_CLICKED` once the pointer moved between press and
-release, and `DragSource.getDragThreshold()` can be as small as 2 px
-(measured on a Windows desktop), so on a drag-enabled `JList` a slightly
-moving click starts drag and drop and never reaches the component as a
-click. Act on release within a few pixels of the press, and treat a drag
-dropped back on its origin row as a click (see `LogViewerPanel.rowMouse`
-and `dropOnList`).
-
-### Native Swing screenshots under WSLg
-
-Xvfb without a window manager verifies shaped-window input but cannot reveal
-compositor decorations. Under WSLg, Java Robot screen capture may return black
-even while the windows are visible on Windows; capture the Windows desktop to
-inspect those artifacts. Use the console's FlatLaf theme as well as the default
-theme when testing detached windows.
+- [Build and CI Notes](docs/AI/build-and-ci-notes.md) - Dependency files, compile.sh, hardware CI timing, simulator flags, config generation commands, feature flags, compiler warnings, MinGW weak linkage.
+- [Unit Test Notes](docs/AI/unit-test-notes.md) - ADC shadowing, coverage, test-output troubleshooting, `.teeth` replay, `EFI_UNIT_TEST` usage.
+- [Firmware Debugging Notes](docs/AI/firmware-debugging-notes.md) - ChibiOS ADC callbacks, nested locks, AT32, H7 ADC mux, faults, stack overflow, MPU guard pages, reboot evidence, OpenBLT marker.
+- [Console Notes](docs/AI/console-java-notes.md) - Swing invariants and tests, keyboard shortcuts, themes, Java version constants.
+- [Configuration and Code Generation](docs/AI/configuration-codegen.md) - Key concepts, generated configuration layout, generated files never committed.
+- [Documentation Cross-Reference Tags](docs/AI/code-tags.md) - Full `[tag:...]` rules.
+- [Connectivity Notes](docs/AI/connectivity-notes.md) - MCP servers, serial, SLCAN, USB MSD/CDC, WeAct, Java ECU simulator, remote tuning proxy.
+- [Tuning via CAN bus](docs/tuning-via-canbus.md) - User HOWTO: required ECU CAN settings, fixed ISO-TP tuning IDs and reply bus, PCAN/SocketCAN/SLCAN discovery, how the tuner picks a port, troubleshooting.
 
 ### Key Concepts
 

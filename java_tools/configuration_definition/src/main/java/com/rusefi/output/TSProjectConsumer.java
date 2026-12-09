@@ -16,8 +16,12 @@ import jakarta.xml.bind.JAXBException;
 import java.io.*;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static com.rusefi.ReaderStateImpl.INCLUDE_FILE;
 import static com.rusefi.VariableRegistry.unquote;
@@ -44,6 +48,8 @@ public class TSProjectConsumer implements ConfigurationConsumer {
     public static final String SETTING_CONTEXT_HELP_END = "SettingContextHelpEnd";
     public static final String SETTING_CONTEXT_HELP = "SettingContextHelp";
     public static final String TS_DROP_TEMPLATE_COMMENTS = "ts_drop_template_comments";
+    private static final Pattern GAUGE_SECTION = Pattern.compile(
+        "(?im)^\\h*\\[GaugeConfigurations]\\h*(?:;[^\\n]*)?\\r?\\n([\\s\\S]*?)(?=^\\h*\\[|\\z)");
 
     static class TSProjectConsumerState {
         private final ReaderStateImpl state;
@@ -197,6 +203,8 @@ public class TSProjectConsumer implements ConfigurationConsumer {
         String write = registry.get("TS_CHUNK_WRITE_COMMAND_char");
         String crc = registry.get("TS_CRC_CHECK_COMMAND_char");
 
+        boolean bigEndian = "big".equalsIgnoreCase(registry.get("TS_INI_ENDIANNESS"));
+
         List<String> ids = new ArrayList<>();
         List<String> sizes = new ArrayList<>();
         List<String> readCmds = new ArrayList<>();
@@ -215,7 +223,7 @@ public class TSProjectConsumer implements ConfigurationConsumer {
             if (!enabled)
                 continue;
             ordinal++;
-            ids.add("\"" + page.identifier + "\"");
+            ids.add("\"" + wireIdentifier(page.identifier, bigEndian) + "\"");
             sizes.add(registry.get(page.sizeVar));
             readCmds.add("\"" + read + "%2i%2o%2c\"");
             burnCmds.add(page.burnable ? "\"" + burn + "%2i\"" : "\"\"");
@@ -240,6 +248,20 @@ public class TSProjectConsumer implements ConfigurationConsumer {
         registry.register("TS_PAGE_CRC_CHECK", String.join(", ", crcCmds));
         registry.register("TS_PAGE_FIELD_BLOCKS", fieldBlocks.toString());
         registry.register("TS_PAGE_REFRESH_TRIGGERS", refreshTriggers.toString());
+    }
+
+    // [tag:ts_page_identifier_endianness] TunerStudio sends the pageIdentifier byte string
+    // verbatim and the firmware parses the wire page field as a native-endian uint16
+    // (tunerstudio.cpp data16[0]), so the emitted byte escapes must be in controller byte order:
+    // page 0x0100 is "\x00\x01" little-endian but "\x01\x00" big-endian.  TS_PAGES holds the
+    // little-endian form.  The console decodes with the same declared order
+    // (IniFileMetaInfoImpl.parsePageIdentifier), keeping the on-wire bytes verbatim everywhere.
+    private static String wireIdentifier(String identifier, boolean bigEndian) {
+        if (!bigEndian) {
+            return identifier;
+        }
+        // each identifier is exactly two \xNN escapes
+        return identifier.substring(4) + identifier.substring(0, 4);
     }
 
     protected void writeTunerStudioFile(String tsPath, String fieldsSection) throws IOException {
@@ -351,7 +373,44 @@ public class TSProjectConsumer implements ConfigurationConsumer {
         } catch (IllegalStateException e) {
             throw new IllegalStateException(location + ": " + e.getMessage(), e);
         }
+        mergeGaugeCategories(prefix);
+        mergeGaugeCategories(postfix);
         return new TsFileContent(prefix.toString(), postfix.toString());
+    }
+
+    /** Live-data, board and shared declarations can contribute gauges to the same category. */
+    private static void mergeGaugeCategories(StringBuilder content) {
+        Matcher section = GAUGE_SECTION.matcher(content);
+        if (!section.find()) {
+            return;
+        }
+        Map<String, StringBuilder> categories = new LinkedHashMap<>();
+        StringBuilder preamble = new StringBuilder();
+        StringBuilder current = preamble;
+        boolean repeated = false;
+        for (String line : section.group(1).split("(?<=\n)")) {
+            String active = GeneratedIniValidator.withoutComment(line).trim();
+            if (active.startsWith("#")) {
+                // TunerStudio evaluates these directives at load time. Moving a gauge could change its condition.
+                return;
+            }
+            String name = GaugeIgnoreList.extractCategoryName(active);
+            if (name != null) {
+                name = unquote(name);
+                current = categories.get(name);
+                if (current != null) {
+                    repeated = true;
+                    continue;
+                }
+                current = new StringBuilder();
+                categories.put(name, current);
+            }
+            current.append(line);
+        }
+        if (repeated) {
+            categories.values().forEach(preamble::append);
+            content.replace(section.start(1), section.end(1), preamble.toString());
+        }
     }
 
     private boolean skippingBlock;
