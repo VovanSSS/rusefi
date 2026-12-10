@@ -5641,7 +5641,7 @@
 </constant>
         <constant name="yesUnderstandLocking">"no"</constant>
     </page>
-    <versionInfo firmwareInfo="20261209" nPages="1" signature="rusEFI maccan-tx-fix.2026.12.09.m74_9.3084193799" version="5.0"/>
+    <versionInfo firmwareInfo="20261209" nPages="1" signature="rusEFI maccan-tx-fix.2026.12.09.m74_9.1571992178" version="5.0"/>
     <bibliography author="rusEFI 20261209" writeDate="date"/>
     <settings/>
     <userComments/>

@@ -1,10 +1,60 @@
 # Work Report
 
-## 2026-12-09 - m74_9 console and firmware rebuild
+## 2026-12-10 - M74.9 stock MAP fail-safe and cranking follow-up
 
-build(m74_9): rebuild Java console and three-stage firmware
+document(m74_9): distinguish MAP substitution from downstream fail-safe and cranking fuel
 
-- Validation: `./gradlew :ui:shadowJar` and `compile_m74_9.sh` passed; ZW-COVERAGE is OK. The merged HEX covers 0x08001000..0x080FFFFF, has valid OpenBLT vectors, and its stored OEM CRC-32/MPEG-2 is 0xBA8B0B9C.
+- Expanded `docs/m749_map_stock_analysis.md` after tracing both stock error statuses, the previously undocumented `0x178` average override (inactive), initialization from the current ADC input plus default 95.9125 kPa output, and the different low-RPM 50 Hz branch. Primary and secondary errors are no longer described as one universal substitution.
+- Confirmed a downstream failure state: any nonzero MAP status sets `0x20003ff4=2` and `0x20003fd6=1`; `FUN_0809e720` then applies calibration `0x311=900 rpm` as the idle-target lower bound for the fill-calculation error state. This is evidence of additional fail-safe behavior, not a TPS/RPM MAP table.
+- Identified the MAP-independent cranking path: `FUN_0802f594` reads startup fuel map `0x16d` (32x3 int32/Q8, all 96 values exactly match the `.clb`), and the low-RPM branch of `FUN_0802c568` excludes pressure from its result. Corrected the interpretation of `mapEstimateTable=95.91`: it ports one numeric substitution into rusEFI, not the complete OEM fallback. Added the required stock/rusEFI log and DTC checks.
+- Validation: direct stock Thumb-2 execution in the existing Unicorn environment confirmed primary-error 95.9125 kPa, secondary-error hold at 45.80625 kPa, initialization outputs 95.9125 kPa, and the 50 Hz primary-error path. Disassembly verified call arguments and all documented descriptors/raw values. Documentation-only follow-up: no production source, tune, generated files or ECU state changed; no hardware run performed.
+
+## 2026-12-10 - M74.9 stock MAP calibration in 21129-1.msq
+
+tune(m74_9): apply stock MAP conversion, averaging and fallback
+
+- Updated `firmware/config/boards/m74_9/21129-1.msq` from the reverse-engineered stock path instead of the previous datasheet two-point approximation. Custom linear conversion is now `P=24.762*V-0.66` kPa using 0..5 V and -0.66..123.15 kPa; this matches the active stock formula within 0.0025 kPa at the checked points.
+- Enabled MAP averaging with 10..170 degree windows that close at tooth 180 (the next tooth-0 event), one shared cylinder measurement, no extra EMA (`mapExpAverageAlpha=1`) and `mapMinBufferLength=1`. Filled all 256 fallback cells with 95.91 kPa from the stock default 95.9125 kPa. Set the upper diagnostic threshold to 204.7 kPa and documented that rusEFI thresholds are errors, not the stock output clamp.
+- Validation: XML structure, all 8 sampling points and all 256 fallback cells checked; LinearFunc values compared against stock. `Msq.readTune()` and `asImage()` completed and returned all edited values. Extended `docs/m749_map_stock_analysis.md` with the exact applied fields, validation and the unavoidable clamp limitation. No production source changed; no ECU hardware run was performed.
+
+## 2026-12-10 - M74.9 stock MAP reverse engineering
+
+document(m74_9): analyze stock MAP acquisition and calibration
+
+- Added `docs/m749_map_stock_analysis.md`: full ADC1/PA1 path, exact fixed-point normalization, median-3 and double-accumulator behavior, tooth-0 and 50-Hz close paths, RAM/flash addresses, calibrations, output units, clamps, fault/default behavior and consumers. The active stock conversion is linear (`19829*x>>15-106`, Q4 hPa), while the 42-point curve is an alternative enabled only by nonzero selector `0x7aa`.
+- Generated full textual disassembly and Ghidra decompilation from the supplied stock BIN. Verified the active selector, linear/table branches, ADC normalization, median and averaging directly in an isolated Unicorn environment. Cross-checked selector semantics and names with MasterEditPro.DMP. Documented the 10-bit/480-cycle ADC timing, tooth-0 scheduling, shared-window caveat and differences from the current rusEFI two-point calibration.
+- Validation: Unicorn results saved to `/tmp/m749_map_unicorn_results.txt`; documentation diff check passes. No production source, tune, generated files or ECU state changed; no hardware measurement was performed.
+
+## 2026-12-09 - restore master CAN TX flow
+
+fix(can): remove duplicate ISO-TP transmission after merge
+
+- Restored the master `CanTxMessage::~CanTxMessage()` implementation: destruction calls only `submit()`, while `submitAndWait()` marks the message and the TX worker performs the sole hardware send. Removed the legacy direct-HAL/retry path from the destructor instead of mixing it with the master queue. Kept the MacCAN polling and diagnostic additions unchanged.
+- Traced startup and runtime flow: `initCan()` starts `CanWrite`; `CanTransport::transmit()` uses `submitAndWait()`; `CanWrite::ThreadTask()` services the queue through `serviceOne()`; the separate flow-control FIFO feeds `receiveFlowControl()`.
+- Validation: `DualCanWithDisconnectedSecondaryTest` 20/20, `IsoTpFlowControl` 14/14, Java PCAN/flow-control tests 24/24. Clean main-app and bootloader build passed with ZW-COVERAGE. The fixed ELF retains queue insertion/notification and no longer contains the direct `canTransmitTimeout` path. New HEX vectors and stored/computed OEM CRC `0x0AF55812` match. Hardware validation remains required after flashing.
+
+## 2026-12-09 - post-merge firmware investigation
+
+investigate: identify duplicate CAN transmission after master merge
+
+- Investigation only; no production files changed. The supplied pre-merge HEX and the clean post-merge HEX both have valid OpenBLT vectors and matching stored/computed OEM CRC-32/MPEG-2 values. Their OpenBLT vector and code ranges are byte-identical; only the main application changed. The old signature is `m74_9-clt-iat-stock-table.2026.12.08.m74_9.3084193799`, and the new one is `maccan-tx-fix.2026.12.09.m74_9.1571992178`.
+- Root cause: `CanTransport::transmit` now uses `CanTxMessage::submitAndWait`, but the pre-merge production destructor was retained. It directly calls `canTransmit` without checking `m_submitted`, so every ISO-TP frame is sent once by the TX worker and again by the destructor. Master uses only `submit()` in the destructor. The new ELF confirms queue insertion/notification in `CanTransport::transmit` and direct `canTransmitTimeout` calls in `CanTxMessage::~CanTxMessage`.
+- Host tests do not cover this production-only path because the direct-send destructor block is excluded from `EFI_UNIT_TEST`. Align the destructor with master before a clean rebuild and hardware retry; if the branch's serial retry/abort behavior is still needed, port it into the worker rather than keeping a second send in the destructor. No hardware run was performed during this investigation.
+
+## 2026-12-09 - submodule pointers and clean rebuild
+
+build: align submodule pointers with master and clean rebuild
+
+- Updated `misc/hex2dfu` and `unit_tests/googletest` to the `master` gitlinks; every other non-excluded submodule already matched. Kept `firmware/ChibiOS` and `firmware/ext/openblt` on the VovanSSS revisions and repository URLs.
+- Validation: `./gradlew clean :ui:shadowJar` and `java -jar console/rusefi_console.jar version` passed. Cleaned both the main firmware and bootloader, then `compile_m74_9.sh H2D=/tmp/rusefi-hex2dfu.mac` passed with ZW-COVERAGE and regenerated the three-stage HEX/SREC and app-update SREC.
+
+## 2026-12-09 - master merge, console and firmware rebuild
+
+merge: update maccan-tx-fix from master
+
+- Merged the latest `origin/master` without creating a merge commit. Resolved ISO-TP flow control using the master acknowledgement queue, preserved the MacCAN polling backoff and captured EXTI pin level, and combined the serial-scan and RTC-sync behavior. Regenerated all board configurations.
+- Validation: `./gradlew :ui:shadowJar` and `java -jar console/rusefi_console.jar version` passed; `SerialPortScannerTest` 39/39, PCAN/flow-control tests 24/24, and firmware `IsoTpFlowControl` 14/14 passed. `compile_m74_9.sh H2D=/tmp/rusefi-hex2dfu.mac` passed, including ZW-COVERAGE, and produced `rusefi.hex`, `rusefi.srec`, and `rusefi_app.srec`.
+- Remaining pre-existing issue: the UI test sources do not compile because seven calls still use removed `ConfigurationImage` constructors or `getDirtySecondaryPages`; `MainFrameUpdateCheckTest` could not be run. These files and the production API were already incompatible in the branch HEAD.
 
 ## 2026-12-08 - m74_9 ETB OEM axes and control cadence
 

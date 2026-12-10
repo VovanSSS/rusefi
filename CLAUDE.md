@@ -1866,6 +1866,12 @@ See also .junie/guidelines.md file
 - Empirical airflow anchor for the 1.6 L (MAP from logs): kg/h = 0.000557 x MAP(kPa) x rpm. Healthy 21129 warm idle: MAP 25-28 kPa at ~840 rpm -> ~11-13 kg/h. Criterion for idle calibration: warm idle holds target RPM at MAP 25-28 kPa.
 - Stock "position %" diagnostics are the stock's own learned/linearized range; rusEFI % is autozero-based. Measured systematic offset on m74_9: rusEFI reads ~0.4% higher than stock (real closed stop = -0.4% in rusEFI).
 
+## m74_9 Stock MAP acquisition and calibration
+
+- The active stock MAP calibration is LINEAR, not the 42-point table: selector `0x7aa` at descriptor `0x080488c8` is byte 0 at `0x0806d00a`. `FUN_0802bef8` computes `P_raw=(19829*x>>15)-106` in Q4 hPa, with `x=32736*V/5`; this is `P_hPa=247.620446777*V-6.625`, followed by clamp 1600..32752 (10..204.7 kPa). Selector !=0 enables the alternative 42-point curve `0x7ab` (descriptor `0x0804886c`, X `0x08060974`, Y `0x0806cd50`). DMP explicitly confirms zero=linear/nonzero=table.
+- MAP is PA1/ADC1 IN1 (logical input 3, physical channel 0), 10-bit, 480-cycle sample-and-hold. ADCCLK=PCLK2/8=1.875 MHz, so sampling is 256 us (about 262 us including conversion). `FUN_080395fc(3)` uses M=6291/B=0 and produces approximately 1.0132125*ADC. The 1-ms base task feeds `FUN_0802c01c`: median of the last three normalized values, then `median*32` into one of two sum/count accumulators.
+- Accumulators close on the cylinder-0 event at tooth 0 of the 720-degree scheduler AND from the 50-Hz air-model task. These writers share state, so the real averaging interval is the time between consecutive closes, not a fixed 50-degree window or necessarily a whole 720-degree cycle. Output is int16 Q4 hPa at `0x20002e90`; default input 798<<5 gives 95.9125 kPa. See `docs/m749_map_stock_analysis.md` for complete addresses, formulas, the full alternative table and Unicorn evidence.
+
 ## m74_9 ME17 .clb table format and mg/cycle -> VE conversion (2026-09-06, 30-column tune)
 
 Durable facts for converting stock ME17 .clb tables into rusEFI tables (m74_9
