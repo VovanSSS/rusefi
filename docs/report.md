@@ -1,5 +1,21 @@
 # Work Report
 
+## 2026-12-10 - M74.9 stock injector flow and reference pressure
+
+investigate(m74_9): recover stock injector flow and reference pressure
+
+- Matched all four static-flow values to ID `0x171`: raw 9052/Q12 = 2.2099609375 mg/ms per cylinder at `0x08068AC4`. Traced both consumers in the Thumb-2 disassembly. Converted with rusEFI fuel density 0.72 g/cc to `injector_flow=184.16 cc/min`.
+- Recovered the otherwise implicit 380 kPa reference pressure from the complete 21-point vacuum correction curve ID `0x173`: every Q13 value matches `sqrt((3800 + vacuum_hPa)/3800)` after rounding. The curve is multiplied into injector flow by the stock pulse-width calculation.
+- Used the installed ARM objdump and saved disassembly to `/tmp/m749_disassembly.txt`. Added the verified IDs, addresses, formulas and false-match warning to `docs/m749_calib_decoding_workflow.md`. Investigation only: MSQ values were not edited.
+
+## 2026-12-10 - M74.9 stock long-intake VE and power-mode ignition
+
+tune(m74_9): import long-intake VE and power-mode ignition from CLB
+
+- Replaced `veTable` in `21129-1.msq` using `Базовое модельное цикловое наполнение (IM=0 длин.впуск).clb`, with bilinear RPM/MAP interpolation and `VE% = mg/cycle * 21.037 / MAP[kPa]`.
+- Replaced `ignitionTable` using `Базовый УОЗ режим ПМ.clb`; the CLB mg/cycle load axis is mapped through the same long-intake fill model. Existing 16 MAP rows, 30 RPM columns and one-decimal output precision are unchanged.
+- Validation: MSQ XML parses; both tables contain 480 cells and every value matches an independent CLB conversion check. VE range is 40.6..95.6%, ignition range -1.2..43.3 degrees. Only the two requested table constants differ from HEAD; no hardware run performed.
+
 ## 2026-12-10 - M74.9 stock MAP fail-safe and cranking follow-up
 
 document(m74_9): distinguish MAP substitution from downstream fail-safe and cranking fuel
