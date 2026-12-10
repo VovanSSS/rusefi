@@ -2900,7 +2900,7 @@
          3.49 1.66 0.7 0.41 0.22 0.06 -0.04 -0.06
          3.49 1.66 0.7 0.41 0.22 0.06 -0.04 -0.06
 </constant>
-        <constant digits="2" name="injector_flow" units="">150.0</constant>
+        <constant digits="2" name="injector_flow" units="">184.16</constant>
         <constant name="injectorCompensationMode">"Fixed rail pressure"</constant>
         <constant digits="4" name="injectorCorrectionPolynomial1" units="">0.0</constant>
         <constant digits="4" name="injectorCorrectionPolynomial2" units="">0.0</constant>
