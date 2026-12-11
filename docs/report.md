@@ -1,5 +1,41 @@
 # Work Report
 
+## 2026-12-11 - M74.9 stock-parity porting analysis
+
+document(m74_9): plan stock L9779 and 60-2 trigger parity
+
+- Resumed the SPI, timer, decoder and angle agents to compare the current implementation with the executed stock image. Added `docs/m749_stock_parity_porting.md` plus detailed per-layer reports under `docs/.m749_stock_vrs/`; no production source or tune was changed.
+- Strict VRS byte parity requires CONFIG1/3/5/7 = 02/00/1a/43 and TX 0405/0c01/1434/1c87. CONFIG7 bit4 is the previously missed fixed-4-us VRS filter override; stock leaves the adaptive Tn/32 filter active. Full chip parity is explicitly separated: stock CONFIG6=0a/RESPTIME=03 versus rusEFI 06/0a are unrelated safety/WDA policies.
+- Recovered the normal stock clock tree by executing RCC and descriptor code: SYSCLK=240 MHz, PCLK1/PCLK2=15 MHz, timer inputs=30 MHz, TIM2/TIM8=1 MHz, TIM5=250 kHz and TIM13=1.875 MHz. Thus threshold122=122 us=488 current NT, delay30=30 us=120 NT and actual stock SCK=468750 Hz; the earlier 562500 Hz was only a synthetic PCLK2=18 MHz selector case.
+- Recommended an algorithmic path consisting of a board-local stock filter, board-owned CC1/CC2 60-2 state machine, rusEFI adapter and cam-pattern input, while retaining the current TIM5 scheduler. Documented removal of m74_9 tooth-loss acceptance and learned VR gap-anchor correction from strict mode, explicit zero correction on entry, unchanged globalTriggerAngleOffset=112, and optional full timer/register parity with TIM13/TIM8 ownership constraints.
+- Closed the normal PB9 path end-to-end: the stock decoder samples PB9 level at the sync/pattern event, persistent half is 0x200019b0, and all-low can be pattern-valid. Independently reran cam and clock Unicorn harnesses successfully; the current gap-model host characterization test also passed. Diff checks pass and no hardware run was requested.
+
+## 2026-12-11 - M74.9 stock VRS and trigger/TDC investigation
+
+investigate(m74_9): verify stock VRS pipeline and decoder with Ghidra/Unicorn
+
+- Split continuation across four autonomous SPI, timer, decoder and angle agents. Used only the I865LB52 image, static analysis and synthetic execution of the actual Thumb-2 code; no real measurements were requested. Consolidated facts and reproducible helpers under `docs/.m749_stock_vrs/` and in `docs/m749_stock_vrs_trigger_tdc.md`.
+- Confirmed fixed stock VR setup CONFIG1=0x02/CONFIG3=0x00/CONFIG5=0x1a, TX 0405/0c01/1434, request 500000 Hz and BR=4 (468750 Hz at the subsequently recovered normal PCLK2=15 MHz). Refuted the alleged stock REG5/4/6 ramp: its bytes are GPIO port/pin descriptors. Covered complete direct BL/pointer xrefs, dispatch/output/error paths, all 65536 parity inputs and 8704 packing combinations.
+- Corrected the digital path: working capture IRQ is TIM2_CC1 on PB8; PF8/TIM13 is a separate capture read by the ISR. Recovered TIM3/TIM2/TIM13/TIM5 snapshots, TIM8 CC1 filtering, CC2 timeout/source-1 semantics, sticky noise and TIM3/TIM10 PSC updates. Unicorn passed the boundary, mode, wait, wrap and end-to-end scenarios.
+- Executed the complete 60-2 decoder for startup, normal/wrapped gap bands, extra/missing/double events, reinit/recovery, timestamp wrap and the 19994/19995 period boundary. Confirmed sync 11/71, cam windows 11/71±10, two ignition position/angle paths and stationary injection positions [84,114,24,54]. Mechanical TDC and physical cylinder/compression mapping remain unproven; no rusEFI offset was derived.
+- Validation: independently reran all four current Unicorn harnesses successfully. Decoder results are byte-identical with SHA-256 4bdbbf702b682b06b845b9ecded50236b3d2c78205040d509080aea088b6b515. Documentation diff checks pass. No production source, tune or ECU state changed.
+
+## 2026-12-10 - M74.9 injection phase reference investigation
+
+investigate(m74_9): identify stock injection phase calibration, TDC reference unresolved
+
+- Bound normal/transition phase CLBs to IDs `0x4AC`/`0x4AD`: byte steps of 6 degrees produce 504/150 and 504/270 degrees. Bound start-up IDs `0x4AA`/`0x4AB`, time/lead maps and the calculation function `0x080250D0`. Confirmed that stock subtracts duration/lead components and that rusEFI End mode must not subtract them twice.
+- Used ARM objdump plus a fresh Ghidra analysis and decompilation of the calculation, scheduler and ignition-related functions. Saved the current decompilation to `/tmp/m749_injection_decompiled.txt`; helper script is `/tmp/DecompileM749Injection.java`.
+- Did not edit `injectionPhase`: the inspected code proves the internal 720-degree coordinate and per-cylinder offsets, but does not independently prove mechanical TDC relative to its zero. The MSQ `globalTriggerAngleOffset=112` was explicitly rejected as binary evidence. The unresolved conversion and verified IDs are recorded in `docs/m749_calib_decoding_workflow.md`.
+
+## 2026-12-10 - M74.9 stock throttle RPM ceiling in pedal map
+
+tune(m74_9): apply stock RPM-dependent throttle ceiling
+
+- Verified CLB `Максимальное заданное положение дроссельной заслонки` as ID `0x6d6`, descriptor `0x08049E0C`, 17-point Q7 curve (30% at 500 RPM through 85% at 5500–6250 RPM). Traced its use through the stock direct-flow and pressure/temperature model.
+- Replaced the linear 100% pedal row and other clipped cells in `21129-1.msq` with `min(pedal, maxTargetThrottle(rpm))`. Preserved the existing 32×19 axes and integer percent format. The full-pedal row is now 30/31/33/35/37/39/41/43/45/46/47/48/49/50/65/73/81/85/85% across the existing RPM columns.
+- Validation: XML parses, all 608 cells match the conversion, axes unchanged, only `pedalToTpsTable` differs from HEAD, `git diff --check` passes. Documented that instantaneous fill/pressure behavior remains outside this table and rusEFI's idle adder can raise the final target slightly above the table value. No hardware run performed.
+
 ## 2026-12-10 - M74.9 stock injector flow and reference pressure
 
 investigate(m74_9): recover stock injector flow and reference pressure

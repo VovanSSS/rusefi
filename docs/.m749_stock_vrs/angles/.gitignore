@@ -1,0 +1,4 @@
+.venv/
+ghidra/
+__pycache__/
+results/

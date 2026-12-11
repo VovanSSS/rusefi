@@ -1,0 +1,4 @@
+.venv/
+ghidra/
+*.log
+__pycache__/

@@ -140,3 +140,17 @@
 | `throttlePositionAccelMode` | `0x1e5` | 17 | Q7 (÷128) |
 | `throttlePositionCranking` | `0x1e6` | 3×16 | Q7 (÷128) |
 
+## Current pedal map in `21129-1.msq`
+
+The existing 32×19 `pedalToTpsTable` carries the normal-mode RPM limit from `0x6d6` without changing its axes:
+
+```
+TPS[pedal, rpm] = min(pedal, interpolate(maxTargetThrottle, rpm))
+```
+
+Values are rounded to the table's integer percent format. At 100% pedal, the 700…7000 RPM columns request `30, 31, 33, 35, 37, 39, 41, 43, 45, 46, 47, 48, 49, 50, 65, 73, 81, 85, 85%`.
+
+This is the stock RPM ceiling, not a replacement for the complete torque → fill → pressure/temperature → flow → position model. The stock `0x6d6` value also feeds the direct flow function `0x080332A4`, followed by the pressure/temperature calculation `0x0802C568`; those instantaneous pressure/fill dependencies cannot be represented by a pedal×RPM table alone.
+
+rusEFI subsequently compresses the table range upward by the idle adder in `EtbController::getSetpointEtb()`. Therefore the final target can be slightly above the table's RPM ceiling while idle air is nonzero; the table itself contains the unmodified stock ceiling.
+

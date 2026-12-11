@@ -1,0 +1,195 @@
+{
+  "clock_branches": [
+    {
+      "hse_ready": false,
+      "pll_ready": true,
+      "rcc_cr": 50397313,
+      "rcc_pllcfg": 161796,
+      "rcc_cfgr": 64522,
+      "sysclk": 240000000,
+      "dividers_ahb_apb1_apb2": [
+        1,
+        16,
+        16
+      ],
+      "clock_selectors_0_to_8": [
+        8000000,
+        8000000,
+        0,
+        240000000,
+        30000000,
+        15000000,
+        30000000,
+        15000000,
+        30000000
+      ]
+    },
+    {
+      "hse_ready": true,
+      "pll_ready": true,
+      "rcc_cr": 50528385,
+      "rcc_pllcfg": 4356100,
+      "rcc_cfgr": 64522,
+      "sysclk": 240000000,
+      "dividers_ahb_apb1_apb2": [
+        1,
+        16,
+        16
+      ],
+      "clock_selectors_0_to_8": [
+        8000000,
+        8000000,
+        0,
+        240000000,
+        30000000,
+        15000000,
+        30000000,
+        15000000,
+        30000000
+      ]
+    },
+    {
+      "hse_ready": false,
+      "pll_ready": false,
+      "rcc_cr": 16842881,
+      "rcc_pllcfg": 161796,
+      "rcc_cfgr": 64512,
+      "sysclk": 8000000,
+      "dividers_ahb_apb1_apb2": [
+        1,
+        16,
+        16
+      ],
+      "clock_selectors_0_to_8": [
+        8000000,
+        8000000,
+        0,
+        8000000,
+        1000000,
+        500000,
+        1000000,
+        500000,
+        1000000
+      ]
+    }
+  ],
+  "capture_init": {
+    "TIM2": {
+      "PSC": 29,
+      "ARR": 4294967295
+    },
+    "TIM5": {
+      "PSC": 119,
+      "ARR": 65535
+    },
+    "TIM13": {
+      "PSC": 15,
+      "ARR": 65535
+    },
+    "TIM8": {
+      "CR1": 0,
+      "PSC": 0,
+      "ARR": 0
+    },
+    "tim8_capture_isr_control_writes": [],
+    "generic_selector_6": {
+      "TIM7_PSC": 23,
+      "TIM8_PSC": 0
+    }
+  },
+  "descriptor_init": {
+    "start": "0x080afd3c",
+    "stop": "0x080afd86",
+    "TIM8": {
+      "CR1": 129,
+      "PSC": 29,
+      "ARR": 65535
+    },
+    "control_writes": [
+      {
+        "op": "W",
+        "pc": 134294166,
+        "address": 1073808384,
+        "size": 4,
+        "value": 0
+      },
+      {
+        "op": "W",
+        "pc": 134294174,
+        "address": 1073808384,
+        "size": 4,
+        "value": 0
+      },
+      {
+        "op": "W",
+        "pc": 134294188,
+        "address": 1073808384,
+        "size": 4,
+        "value": 0
+      },
+      {
+        "op": "W",
+        "pc": 134294196,
+        "address": 1073808384,
+        "size": 4,
+        "value": 0
+      },
+      {
+        "op": "W",
+        "pc": 134294206,
+        "address": 1073808424,
+        "size": 4,
+        "value": 29
+      },
+      {
+        "op": "W",
+        "pc": 134294770,
+        "address": 1073808428,
+        "size": 4,
+        "value": 65535
+      },
+      {
+        "op": "W",
+        "pc": 134294778,
+        "address": 1073808384,
+        "size": 4,
+        "value": 0
+      },
+      {
+        "op": "W",
+        "pc": 134294786,
+        "address": 1073808384,
+        "size": 4,
+        "value": 0
+      },
+      {
+        "op": "W",
+        "pc": 134294794,
+        "address": 1073808384,
+        "size": 4,
+        "value": 128
+      },
+      {
+        "op": "W",
+        "pc": 134294818,
+        "address": 1073808384,
+        "size": 4,
+        "value": 129
+      }
+    ]
+  },
+  "frequencies_hz": {
+    "TIM2": 1000000,
+    "TIM5": 250000,
+    "TIM8": 1000000,
+    "TIM13": 1875000.0
+  },
+  "conversions": {
+    "tim2_threshold_122_us": 122.0,
+    "tim2_threshold_122_nt": 488.0,
+    "tim8_delay_30_us": 30.0,
+    "tim8_delay_30_nt": 120.0,
+    "tim13_tick_ns": 533.3333333333334,
+    "tim5_tick_us": 4.0
+  }
+}
